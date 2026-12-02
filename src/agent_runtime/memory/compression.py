@@ -66,7 +66,9 @@ class WorkingMemoryCompressor:
         system_msgs = [m for m in msg_list if m.role == "system"]
         non_system = [m for m in msg_list if m.role != "system"]
 
-        recent = non_system[-self.keep_recent :] if len(non_system) > self.keep_recent else non_system
+        recent = (
+            non_system[-self.keep_recent :] if len(non_system) > self.keep_recent else non_system
+        )
         older = non_system[: max(0, len(non_system) - len(recent))]
 
         compressed: list[LLMMessage] = []

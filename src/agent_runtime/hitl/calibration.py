@@ -20,7 +20,7 @@ class HistoricalSample(BaseModel):
 
 
 class ConfusionCounts(BaseModel):
-    """Confusion matrix counts for escalation (`escalate = confidence < threshold`, positive = error)."""
+    """Confusion matrix counts for escalation (positive class = historical error)."""
 
     threshold: float
     tp: int

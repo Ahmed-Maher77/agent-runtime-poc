@@ -26,7 +26,7 @@ def compute_state_fingerprint(
     task: str,
     payload: dict[str, Any],
 ) -> str:
-    """Hash canonical target_agent, task, and stable payload fields (excluding volatile metadata)."""
+    """Hash canonical target_agent, task, and stable payload (excluding volatile metadata)."""
     stable_payload = {k: v for k, v in payload.items() if k not in _VOLATILE_PAYLOAD_KEYS}
     canonical = json.dumps(
         {

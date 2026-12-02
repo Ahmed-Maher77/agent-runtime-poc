@@ -98,7 +98,9 @@ async def test_multi_tenant_isolation_and_role_acl() -> None:
     with pytest.raises(TenantAccessDeniedError):
         vector_store.add_fact(readonly_ctx, fact_id="ro", tenant_id="acme", text="blocked")
     assert len(vector_store.search(readonly_ctx, "acme", "shard topology")) == 1
-    assert all(hit.fact.tenant_id == "acme" for hit in vector_store.search(acme_ctx, "acme", "payroll"))
+    assert all(
+        hit.fact.tenant_id == "acme" for hit in vector_store.search(acme_ctx, "acme", "payroll")
+    )
     await redis_client.aclose()
 
 
@@ -164,12 +166,38 @@ def test_working_memory_compression_enforces_token_budget() -> None:
     compressor = WorkingMemoryCompressor(max_tokens=110, keep_recent=2)
     history = [
         LLMMessage(role="system", content="You are a concise SRE incident assistant."),
-        LLMMessage(role="user", content="Turn 1: check database replication lag across primary and standby nodes in us-east-1."),
-        LLMMessage(role="assistant", content="Turn 1 result: replication lag peaked at 42 seconds because of a long-running analytical query."),
-        LLMMessage(role="user", content="Turn 2: inspect Redis cluster memory fragmentation and eviction rate across checkout shards."),
-        LLMMessage(role="assistant", content="Turn 2 result: fragmentation ratio is 1.18 and zero keys were evicted in the last hour."),
+        LLMMessage(
+            role="user",
+            content=(
+                "Turn 1: check database replication lag across primary and standby nodes "
+                "in us-east-1."
+            ),
+        ),
+        LLMMessage(
+            role="assistant",
+            content=(
+                "Turn 1 result: replication lag peaked at 42 seconds because of a "
+                "long-running analytical query."
+            ),
+        ),
+        LLMMessage(
+            role="user",
+            content=(
+                "Turn 2: inspect Redis cluster memory fragmentation and eviction rate "
+                "across checkout shards."
+            ),
+        ),
+        LLMMessage(
+            role="assistant",
+            content=(
+                "Turn 2 result: fragmentation ratio is 1.18 and zero keys were evicted "
+                "in the last hour."
+            ),
+        ),
         LLMMessage(role="user", content="Turn 3: verify TLS expiry on public ingress endpoints."),
-        LLMMessage(role="assistant", content="Turn 3 result: all certificates valid for more than 45 days."),
+        LLMMessage(
+            role="assistant", content="Turn 3 result: all certificates valid for more than 45 days."
+        ),
     ]
     assert total_tokens(history) > 110
     compressed = compressor.compress(history)

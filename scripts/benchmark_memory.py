@@ -99,11 +99,13 @@ def main() -> None:
         "",
         f"- **Dataset:** `{dataset_path.relative_to(root).as_posix()}` "
         f"({len(facts)} labeled facts, {len(queries)} queries)",
-        f"- **Timed Queries per Embedder:** {results[0]['queries_timed']} (15 rounds x {len(queries)} queries)",
+        f"- **Timed Queries per Embedder:** {results[0]['queries_timed']} "
+        f"(15 rounds x {len(queries)} queries)",
         "",
         "## Recall & Latency Results",
         "",
-        "| Embedder | Dim | Ingest (ms) | Recall@1 | Recall@3 | Recall@5 | MRR | Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |",
+        "| Embedder | Dim | Ingest (ms) | Recall@1 | Recall@3 | Recall@5 | MRR | "
+        "Mean (ms) | p50 (ms) | p95 (ms) | p99 (ms) |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in results:

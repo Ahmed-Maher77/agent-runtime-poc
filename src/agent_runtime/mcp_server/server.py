@@ -14,14 +14,13 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from agent_runtime.memory import EpisodicMemory, TenantContext, VectorFactStore
 from agent_runtime.mcp_server.security import (
     CURRENT_CALLER,
     APIKeyStore,
     MCPAuditLogger,
-    RateLimitExceededError,
     TokenBucketRateLimiter,
 )
+from agent_runtime.memory import EpisodicMemory, TenantContext, VectorFactStore
 
 SERVER_NAME = "agent-runtime-mcp"
 SERVER_VERSION = "2.0.0"
@@ -60,7 +59,8 @@ def seed_default_knowledge(vector_store: VectorFactStore) -> None:
             (
                 "kb-redis-pool",
                 "redis",
-                "Increase Redis max_connections to 64 and enable health_check_interval to stop checkout pool exhaustion.",
+                "Increase Redis max_connections to 64 and enable health_check_interval "
+                "to stop checkout pool exhaustion.",
             ),
             (
                 "kb-tls-renew",
@@ -70,7 +70,8 @@ def seed_default_knowledge(vector_store: VectorFactStore) -> None:
             (
                 "kb-hitl-threshold",
                 "hitl",
-                "Calibrated escalation threshold pauses runs below confidence threshold and batches low-priority alerts.",
+                "Calibrated escalation threshold pauses runs below confidence threshold "
+                "and batches low-priority alerts.",
             ),
         ],
     )
@@ -95,9 +96,7 @@ def build_mcp_bundle(
     mcp = MCPServer(
         name=SERVER_NAME,
         version=SERVER_VERSION,
-        instructions=(
-            "Tenant-scoped agent runtime knowledge, policy, and incident memory server."
-        ),
+        instructions=("Tenant-scoped agent runtime knowledge, policy, and incident memory server."),
     )
 
     def _run_audited(
@@ -339,7 +338,8 @@ def build_mcp_bundle(
     )
     def handoff_review_prompt(task: str, draft: str) -> str:
         return (
-            f"Review draft for task '{task}'. Verify rollback checks and evidence IDs are present.\n"
+            f"Review draft for task '{task}'. "
+            "Verify rollback checks and evidence IDs are present.\n"
             f"Draft:\n{draft}"
         )
 
@@ -372,8 +372,7 @@ class BearerAuthASGIMiddleware:
             return
 
         headers = {
-            k.decode("latin-1").lower(): v.decode("latin-1")
-            for k, v in scope.get("headers", [])
+            k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])
         }
         caller = self.api_keys.resolve_caller(
             authorization=headers.get("authorization"),

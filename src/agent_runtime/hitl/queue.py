@@ -7,12 +7,12 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
 
-class Priority(str, Enum):
+class Priority(StrEnum):
     """Escalation priority levels ordered from most urgent to batchable low priority."""
 
     CRITICAL = "critical"

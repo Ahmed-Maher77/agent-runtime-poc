@@ -15,7 +15,6 @@ from agent_runtime.config import RuntimeSettings
 from agent_runtime.embeddings import TfidfSvdEmbedder
 from agent_runtime.hitl import (
     ApprovalWorkflowManager,
-    Priority,
     calibrate_threshold,
     load_historical_samples,
 )
@@ -64,7 +63,7 @@ async def run_demo(write_report_path: Path | None = None) -> str:
             "# Agent Runtime POC — End-to-End Demo Transcript",
             "",
             f"- **LLM Provider:** `{llm.provider_name}` (`{llm.model_name}`)",
-            f"- **Embedder:** `TfidfSvdEmbedder` (local)",
+            "- **Embedder:** `TfidfSvdEmbedder` (local)",
             "",
         ]
     )
@@ -114,22 +113,39 @@ async def run_demo(write_report_path: Path | None = None) -> str:
 
         history = [
             LLMMessage(role="system", content="You are an SRE incident coordinator."),
-            LLMMessage(role="user", content="Turn 1: check database replication lag across primary and standby shards."),
-            LLMMessage(role="assistant", content="Turn 1: replication lag is below 200ms across all healthy nodes."),
-            LLMMessage(role="user", content="Turn 2: inspect Redis connection pool exhaustion during checkout surge."),
-            LLMMessage(role="assistant", content="Turn 2: checkout pool reached 100% saturation at 14:02 UTC."),
+            LLMMessage(
+                role="user",
+                content=(
+                    "Turn 1: check database replication lag across primary and standby shards."
+                ),
+            ),
+            LLMMessage(
+                role="assistant",
+                content="Turn 1: replication lag is below 200ms across all healthy nodes.",
+            ),
+            LLMMessage(
+                role="user",
+                content=("Turn 2: inspect Redis connection pool exhaustion during checkout surge."),
+            ),
+            LLMMessage(
+                role="assistant",
+                content="Turn 2: checkout pool reached 100% saturation at 14:02 UTC.",
+            ),
         ]
         raw_tok = total_tokens(history)
         compressed = WorkingMemoryCompressor(max_tokens=75, keep_recent=2).compress(history)
         comp_tok = total_tokens(compressed)
 
+        top_hit = vstore.search(acme, "acme", "Redis pool saturation", top_k=1)[0].fact.fact_id
+        event_count = len(episodic.list_events(acme, "acme"))
         lines.extend(
             [
                 "## 1. Memory, Tenant Isolation & Compression (S09-P2 / S09-P3)",
-                f"- Top vector retrieval hit: `{vstore.search(acme, 'acme', 'Redis pool saturation', top_k=1)[0].fact.fact_id}`",
-                f"- Episodic events recorded for `acme`: `{len(episodic.list_events(acme, 'acme'))}`",
+                f"- Top vector retrieval hit: `{top_hit}`",
+                f"- Episodic events recorded for `acme`: `{event_count}`",
                 f"- Cross-tenant read blocked (`beta -> acme`): `{cross_tenant_blocked}`",
-                f"- Working-memory compression: `{raw_tok}` -> `{comp_tok}` tokens (budget `<= 75`)",
+                f"- Working-memory compression: `{raw_tok}` -> `{comp_tok}` tokens "
+                "(budget `<= 75`)",
                 "",
             ]
         )
@@ -157,6 +173,7 @@ async def run_demo(write_report_path: Path | None = None) -> str:
         audit_entries = [
             json.loads(line) for line in mcp_audit.read_text(encoding="utf-8").splitlines() if line
         ]
+        audit_prefix = audit_entries[0]["args_hash"][:12]
         lines.extend(
             [
                 "## 2. Official MCP SDK Session & Audit (S11-P2 / S11-P3)",
@@ -164,7 +181,8 @@ async def run_demo(write_report_path: Path | None = None) -> str:
                 f"- `search_knowledge` top hit: `{kb_v2['results'][0]['fact_id']}`",
                 f"- Deprecated `search_knowledge_v1` notice: `{kb_v1['deprecation_notice']}`",
                 f"- Prompt template `incident_triage_prompt` messages: `{len(prompt.messages)}`",
-                f"- JSONL audit entries written: `{len(audit_entries)}` (first args_hash prefix `{audit_entries[0]['args_hash'][:12]}...`)",
+                f"- JSONL audit entries written: `{len(audit_entries)}` "
+                f"(first args_hash prefix `{audit_prefix}...`)",
                 "",
             ]
         )
@@ -193,13 +211,21 @@ async def run_demo(write_report_path: Path | None = None) -> str:
         )
         spans = tracing.get_finished_spans()
         trace_ids = {f"{s.context.trace_id:032x}" for s in spans}
+        handoff_path = " -> ".join(h.target_agent for h in orch.handoffs)
+        approved = orch.final_output.get("approved")
+        revisions = orch.final_output.get("revision_count")
+        cons_decision = orch.consensus.decision if orch.consensus else "n/a"
+        cons_quorum = orch.consensus.quorum_met if orch.consensus else False
+        iso_failures = list(orch.partial_failures.keys())
         lines.extend(
             [
                 "## 3. Multi-Agent Orchestration, Consensus & OTel (S07-P1 / P2 / P3)",
-                f"- Handoff path: `{' -> '.join(h.target_agent for h in orch.handoffs)}`",
-                f"- Reviewer approved after revision: `{orch.final_output.get('approved')}` (revisions={orch.final_output.get('revision_count')})",
-                f"- Consensus decision: `{orch.consensus.decision if orch.consensus else 'n/a'}` (quorum_met={orch.consensus.quorum_met if orch.consensus else False}, isolated failures={list(orch.partial_failures.keys())})",
-                f"- OTel spans captured: `{len(spans)}` sharing trace_id `{next(iter(trace_ids))}` and correlation_id `{orch.correlation_id}`",
+                f"- Handoff path: `{handoff_path}`",
+                f"- Reviewer approved after revision: `{approved}` (revisions={revisions})",
+                f"- Consensus decision: `{cons_decision}` "
+                f"(quorum_met={cons_quorum}, isolated failures={iso_failures})",
+                f"- OTel spans captured: `{len(spans)}` sharing trace_id "
+                f"`{next(iter(trace_ids))}` and correlation_id `{orch.correlation_id}`",
                 "",
             ]
         )
@@ -233,11 +259,13 @@ async def run_demo(write_report_path: Path | None = None) -> str:
             schema_name="AgentAnalysis",
             target_version="2.0",
         )
+        v_rate = metrics.get_violation_rate("AgentAnalysis", "2.0")
         lines.extend(
             [
                 "## 4. Structured Output Repair, Migration & Prometheus (S13-P3)",
-                f"- Attempts: `{structured.attempts}`, repaired: `{structured.repaired}`, migrated_from: `{structured.migrated_from}`",
-                f"- Violation rate (`AgentAnalysis@2.0`): `{metrics.get_violation_rate('AgentAnalysis', '2.0'):.4f}`",
+                f"- Attempts: `{structured.attempts}`, repaired: `{structured.repaired}`, "
+                f"migrated_from: `{structured.migrated_from}`",
+                f"- Violation rate (`AgentAnalysis@2.0`): `{v_rate:.4f}`",
                 "",
             ]
         )
@@ -258,73 +286,84 @@ async def run_demo(write_report_path: Path | None = None) -> str:
         hitl: ApprovalWorkflowManager = app.state.hitl
         hitl.threshold = cal.threshold
 
-        async with app.router.lifespan_context(app):
-            async with httpx.AsyncClient(
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://demo.local",
-            ) as api:
-                low_run = await api.post(
-                    "/runs",
-                    json={
-                        "tenant_id": "acme",
-                        "session_id": "demo-sess",
-                        "task": "Apply Redis config change",
-                        "confidence_override": 0.62,
-                        "priority": "high",
-                    },
-                )
-                paused_json = low_run.json()
-                approval_id = paused_json["approval_id"]
+            ) as api,
+        ):
+            low_run = await api.post(
+                "/runs",
+                json={
+                    "tenant_id": "acme",
+                    "session_id": "demo-sess",
+                    "task": "Apply Redis config change",
+                    "confidence_override": 0.62,
+                    "priority": "high",
+                },
+            )
+            paused_json = low_run.json()
+            approval_id = paused_json["approval_id"]
 
-                # Enqueue 2 LOW-priority items to show fatigue batching
+            # Enqueue 2 LOW-priority items to show fatigue batching
+            await api.post(
+                "/runs",
+                json={
+                    "tenant_id": "acme",
+                    "session_id": "demo-sess",
+                    "task": "Tag stale backup snapshot",
+                    "confidence_override": 0.55,
+                    "priority": "low",
+                },
+            )
+            await api.post(
+                "/runs",
+                json={
+                    "tenant_id": "acme",
+                    "session_id": "demo-sess",
+                    "task": "Prune old debug index",
+                    "confidence_override": 0.58,
+                    "priority": "low",
+                },
+            )
+            pending_before = (await api.get("/approvals/pending")).json()
+            flushed = (await api.post("/approvals/flush-batch")).json()
+
+            resumed = (
                 await api.post(
-                    "/runs",
+                    "/approvals/webhook",
                     json={
-                        "tenant_id": "acme",
-                        "session_id": "demo-sess",
-                        "task": "Tag stale backup snapshot",
-                        "confidence_override": 0.55,
-                        "priority": "low",
+                        "approval_id": approval_id,
+                        "decision": "approved",
+                        "approver_id": "ahmed.maher@example.com",
+                        "comment": "Approved during demo walkthrough",
                     },
                 )
-                await api.post(
-                    "/runs",
-                    json={
-                        "tenant_id": "acme",
-                        "session_id": "demo-sess",
-                        "task": "Prune old debug index",
-                        "confidence_override": 0.58,
-                        "priority": "low",
-                    },
-                )
-                pending_before = (await api.get("/approvals/pending")).json()
-                flushed = (await api.post("/approvals/flush-batch")).json()
+            ).json()
+            audit_resp = (await api.get("/approvals/audit")).json()
 
-                resumed = (
-                    await api.post(
-                        "/approvals/webhook",
-                        json={
-                            "approval_id": approval_id,
-                            "decision": "approved",
-                            "approver_id": "ahmed.maher@example.com",
-                            "comment": "Approved during demo walkthrough",
-                        },
-                    )
-                ).json()
-                audit_resp = (await api.get("/approvals/audit")).json()
-
+        c = cal.confusion
         lines.extend(
             [
                 "## 5. HITL Calibration, Pause/Resume Webhook & Fatigue Prevention (S12-P2 / P3)",
-                f"- Calibrated confidence threshold: `{cal.threshold:.2f}` (TP={cal.confusion.tp}, FP={cal.confusion.fp}, FN={cal.confusion.fn}, TN={cal.confusion.tn}, recall={cal.confusion.recall:.2%})",
-                f"- Paused run `{paused_json['run_id']}` (`status={paused_json['status']}`) -> resumed via `/approvals/webhook` (`status={resumed['status']}`, approver=`{resumed['approver_id']}`)",
-                f"- Pending priority queue size before decision: `{len(pending_before['pending'])}`; low-priority buffered: `{pending_before['low_priority_buffered']}` -> flushed in single digest (`count={len(flushed['digest']['items'])}`)",
+                f"- Calibrated confidence threshold: `{cal.threshold:.2f}` "
+                f"(TP={c.tp}, FP={c.fp}, FN={c.fn}, TN={c.tn}, recall={c.recall:.2%})",
+                f"- Paused run `{paused_json['run_id']}` (`status={paused_json['status']}`) "
+                f"-> resumed via `/approvals/webhook` (`status={resumed['status']}`, "
+                f"approver=`{resumed['approver_id']}`)",
+                "- Pending priority queue size before decision: "
+                f"`{len(pending_before['pending'])}`; "
+                f"low-priority buffered: `{pending_before['low_priority_buffered']}` "
+                f"-> flushed in single digest (`count={len(flushed['digest']['items'])}`)",
                 f"- Approval audit entries recorded: `{len(audit_resp['entries'])}`",
                 "",
             ]
         )
 
-        await redis_client.aclose()
+        close_fn = getattr(redis_client, "aclose", None)
+        if close_fn is not None:
+            await close_fn()
 
     output = "\n".join(lines)
     if write_report_path is not None:

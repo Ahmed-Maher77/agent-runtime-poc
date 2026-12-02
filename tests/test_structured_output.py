@@ -27,7 +27,10 @@ async def test_repair_loop_recovers_with_exponential_backoff() -> None:
     llm = FakeLLM(
         responses=[
             "not json at all",
-            '{"schema_version": "2.0", "summary": "short", "severity": "bogus", "confidence": 0.5, "actions": []}',
+            (
+                '{"schema_version": "2.0", "summary": "short", "severity": "bogus", '
+                '"confidence": 0.5, "actions": []}'
+            ),
             (
                 '{"schema_version": "2.0", "summary": "Database pool exhausted", '
                 '"severity": "high", "confidence": 0.89, '
@@ -68,7 +71,10 @@ async def test_repair_loop_recovers_with_exponential_backoff() -> None:
     prom_text = prom_bytes.decode("utf-8")
     assert "text/plain" in content_type
     assert 'structured_output_violation_rate{schema="AgentAnalysis",version="2.0"}' in prom_text
-    assert 'structured_output_repairs_succeeded_total{schema="AgentAnalysis",version="2.0"} 1.0' in prom_text
+    assert (
+        'structured_output_repairs_succeeded_total{schema="AgentAnalysis",version="2.0"} 1.0'
+        in prom_text
+    )
 
 
 async def test_repair_loop_exhaustion_raises_error() -> None:

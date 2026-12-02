@@ -25,7 +25,8 @@ from agent_runtime.telemetry import TracingManager
 async def test_dynamic_routing_and_bidirectional_revision_handoff() -> None:
     llm = FakeLLM(
         responses=[
-            '{"target_agent": "analyst", "reason": "needs root cause draft", "subtask": "analyze outage"}'
+            '{"target_agent": "analyst", "reason": "needs root cause draft", '
+            '"subtask": "analyze outage"}'
         ]
     )
     tracing = TracingManager()
@@ -65,7 +66,9 @@ async def test_dynamic_routing_and_bidirectional_revision_handoff() -> None:
     assert corr_ids == {"corr-bidir-01"}
     sup_span = next(s for s in spans if s.name == "supervisor.run")
     worker_spans = [s for s in spans if s.name != "supervisor.run"]
-    assert all(s.parent is not None and s.parent.span_id == sup_span.context.span_id for s in worker_spans)
+    assert all(
+        s.parent is not None and s.parent.span_id == sup_span.context.span_id for s in worker_spans
+    )
 
 
 async def test_loop_detection_blocks_identical_state_and_respects_ttl() -> None:

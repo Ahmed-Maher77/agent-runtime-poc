@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 
 import httpx
 from pydantic import BaseModel
@@ -48,8 +49,7 @@ class SlackNotifier:
     async def notify_batch_digest(self, digest: ApprovalBatchDigest) -> NotificationResult:
         """Send one consolidated Slack digest for multiple low-priority requests."""
         lines = [
-            f"- `{item.approval_id}` ({item.tenant_id}): {item.action} "
-            f"[conf={item.confidence:.2f}]"
+            f"- `{item.approval_id}` ({item.tenant_id}): {item.action} [conf={item.confidence:.2f}]"
             for item in digest.items
         ]
         payload = {
@@ -60,7 +60,7 @@ class SlackNotifier:
         }
         return await self._post(payload)
 
-    async def _post(self, payload: dict[str, object]) -> NotificationResult:
+    async def _post(self, payload: Mapping[str, object]) -> NotificationResult:
         if not self.webhook_url:
             return NotificationResult(
                 delivered=False,

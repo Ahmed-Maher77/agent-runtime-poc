@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, generate_latest
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    generate_latest,
+)
 
 
 class StructuredOutputMetrics:
@@ -51,9 +57,7 @@ class StructuredOutputMetrics:
 
     def record_violation(self, schema: str, version: str, error_type: str) -> None:
         key = (schema, version)
-        self.violations_total.labels(
-            schema=schema, version=version, error_type=error_type
-        ).inc()
+        self.violations_total.labels(schema=schema, version=version, error_type=error_type).inc()
         self._violation_counts[key] = self._violation_counts.get(key, 0) + 1
         self._update_rate(key)
 

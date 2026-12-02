@@ -53,10 +53,12 @@ class AgentMCPClient:
             args=["-m", "agent_runtime.mcp_server.cli", "--transport", "stdio"],
             env=env,
         )
-        async with stdio_client(params) as (read_stream, write_stream):
-            async with ClientSession(read_stream, write_stream) as session:
-                await session.initialize()
-                yield session
+        async with (
+            stdio_client(params) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            yield session
 
     @asynccontextmanager
     async def connect_streamable_http(
@@ -68,12 +70,14 @@ class AgentMCPClient:
     ) -> AsyncIterator[ClientSession]:
         """Connect to an authenticated streamable HTTP MCP endpoint."""
         headers = {"Authorization": f"Bearer {bearer_token}"}
-        async with httpx2.AsyncClient(headers=headers, transport=transport) as client:
-            async with streamable_http_client(url, http_client=client) as streams:
-                read_stream, write_stream = streams[0], streams[1]
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    yield session
+        async with (
+            httpx2.AsyncClient(headers=headers, transport=transport) as client,
+            streamable_http_client(url, http_client=client) as streams,
+        ):
+            read_stream, write_stream = streams[0], streams[1]
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                yield session
 
     @staticmethod
     async def call_tool_json(
@@ -88,7 +92,9 @@ class AgentMCPClient:
             raise RuntimeError(f"MCP tool {tool_name!r} returned error: {raw_text}")
         parsed = json.loads(raw_text)
         if not isinstance(parsed, dict):
-            raise TypeError(f"Expected dict from MCP tool {tool_name!r}, got {type(parsed).__name__}")
+            raise TypeError(
+                f"Expected dict from MCP tool {tool_name!r}, got {type(parsed).__name__}"
+            )
         return parsed
 
 

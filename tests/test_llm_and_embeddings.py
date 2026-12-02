@@ -161,4 +161,5 @@ def test_local_embedders_similarity_and_openai_embedder() -> None:
     remote_vecs = remote.embed(["alpha", "beta"])
     assert remote.dimension == 3
     assert len(remote_vecs) == 2
-    assert isinstance(build_embedder_from_env(RuntimeSettings(embedder_provider="hashing")), HashingEmbedder)
+    built_emb = build_embedder_from_env(RuntimeSettings(embedder_provider="hashing"))
+    assert isinstance(built_emb, HashingEmbedder)

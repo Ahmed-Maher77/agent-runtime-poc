@@ -22,9 +22,13 @@ def main() -> None:
     lines = [
         "# HITL Confidence Escalation Calibration Report",
         "",
-        f"- **Dataset:** `{dataset_path.relative_to(root).as_posix()}` ({result.sample_count} labeled samples)",
-        f"- **Objective:** Minimize `fn_cost * FN + fp_cost * FP` (`fn_cost={result.fn_cost}`, `fp_cost={result.fp_cost}`) subject to error recall >= `{result.min_error_recall:.2%}`",
-        f"- **Calibrated Threshold:** `{result.threshold:.2f}` (escalate when `confidence < {result.threshold:.2f}`)",
+        f"- **Dataset:** `{dataset_path.relative_to(root).as_posix()}` "
+        f"({result.sample_count} labeled samples)",
+        f"- **Objective:** Minimize `fn_cost * FN + fp_cost * FP` "
+        f"(`fn_cost={result.fn_cost}`, `fp_cost={result.fp_cost}`) "
+        f"subject to error recall >= `{result.min_error_recall:.2%}`",
+        f"- **Calibrated Threshold:** `{result.threshold:.2f}` "
+        f"(escalate when `confidence < {result.threshold:.2f}`)",
         "",
         "## Chosen Threshold Confusion Counts",
         "",
@@ -50,7 +54,8 @@ def main() -> None:
         marker = " (chosen)" if row.threshold == result.threshold else ""
         lines.append(
             f"| {row.threshold:.2f}{marker} | {row.tp} | {row.fp} | {row.fn} | {row.tn} | "
-            f"{row.precision:.2%} | {row.recall:.2%} | {row.escalation_rate:.2%} | {row.total_cost:.2f} |"
+            f"{row.precision:.2%} | {row.recall:.2%} | "
+            f"{row.escalation_rate:.2%} | {row.total_cost:.2f} |"
         )
     lines.append("")
 

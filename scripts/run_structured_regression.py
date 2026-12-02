@@ -35,7 +35,10 @@ async def _run_repair_benchmark() -> tuple[StructuredOutputMetrics, list[str]]:
                 '"actions": [{"description": "Scale worker replicas", "priority": "medium"}]}'
             ),
             # Case 3: attempt 1 schema error, attempt 2 v1 payload migrated cleanly
-            '{"schema_version": "2.0", "summary": "Bad enum", "severity": "sev0", "confidence": 0.8, "actions": []}',
+            (
+                '{"schema_version": "2.0", "summary": "Bad enum", '
+                '"severity": "sev0", "confidence": 0.8, "actions": []}'
+            ),
             (
                 '{"schema_version": "1.0", "summary": "Legacy v1 payload repaired", '
                 '"risk_level": "high", "confidence": 0.86, '

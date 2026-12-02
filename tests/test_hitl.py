@@ -118,10 +118,46 @@ async def test_pause_persist_and_resume_across_manager_restart(tmp_path: Path) -
 
 async def test_priority_queue_ordering_and_low_priority_batching() -> None:
     pq = ApprovalPriorityQueue()
-    pq.push(ApprovalRequest(run_id="r1", tenant_id="t", action="a1", summary="s", confidence=0.4, priority=Priority.LOW))
-    pq.push(ApprovalRequest(run_id="r2", tenant_id="t", action="a2", summary="s", confidence=0.4, priority=Priority.CRITICAL))
-    pq.push(ApprovalRequest(run_id="r3", tenant_id="t", action="a3", summary="s", confidence=0.4, priority=Priority.NORMAL))
-    pq.push(ApprovalRequest(run_id="r4", tenant_id="t", action="a4", summary="s", confidence=0.4, priority=Priority.HIGH))
+    pq.push(
+        ApprovalRequest(
+            run_id="r1",
+            tenant_id="t",
+            action="a1",
+            summary="s",
+            confidence=0.4,
+            priority=Priority.LOW,
+        )
+    )
+    pq.push(
+        ApprovalRequest(
+            run_id="r2",
+            tenant_id="t",
+            action="a2",
+            summary="s",
+            confidence=0.4,
+            priority=Priority.CRITICAL,
+        )
+    )
+    pq.push(
+        ApprovalRequest(
+            run_id="r3",
+            tenant_id="t",
+            action="a3",
+            summary="s",
+            confidence=0.4,
+            priority=Priority.NORMAL,
+        )
+    )
+    pq.push(
+        ApprovalRequest(
+            run_id="r4",
+            tenant_id="t",
+            action="a4",
+            summary="s",
+            confidence=0.4,
+            priority=Priority.HIGH,
+        )
+    )
 
     order = [item.priority for item in pq.list_ordered()]
     assert order == [Priority.CRITICAL, Priority.HIGH, Priority.NORMAL, Priority.LOW]

@@ -146,7 +146,9 @@ def create_app(
         async with mcp_bundle.server.session_manager.run():
             yield
         if owns_redis:
-            await redis.aclose()
+            close_fn = getattr(redis, "aclose", None)
+            if close_fn is not None:
+                await close_fn()
 
     app = FastAPI(
         title="Agent Runtime POC",
@@ -264,8 +266,9 @@ def create_app(
 
     @app.get("/approvals/pending")
     async def pending_approvals() -> dict[str, Any]:
+        ordered = hitl.priority_queue.list_ordered()
         return {
-            "pending": [item.model_dump(mode="json") for item in hitl.priority_queue.list_ordered()],
+            "pending": [item.model_dump(mode="json") for item in ordered],
             "low_priority_buffered": hitl.low_batcher.pending_count,
         }
 
