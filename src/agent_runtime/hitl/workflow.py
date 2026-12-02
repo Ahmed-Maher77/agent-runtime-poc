@@ -88,6 +88,10 @@ class ApprovalWorkflowManager:
     def approval_index_key(approval_id: str) -> str:
         return f"hitl:approval:{approval_id}"
 
+    @staticmethod
+    def decided_key(approval_id: str) -> str:
+        return f"hitl:decided:{approval_id}"
+
     async def _save_state(self, state: PausedRunState) -> None:
         await self.redis.set(
             self.run_key(state.run_id),
@@ -200,27 +204,52 @@ class ApprovalWorkflowManager:
         approver_id: str,
         comment: str = "",
     ) -> PausedRunState:
-        """Resume or reject a persisted paused run and record an approval audit entry."""
+        """Resume or reject a persisted paused run and record an approval audit entry.
+
+        The decision is claimed atomically (`SET hitl:decided:{approval_id} NX`) before the
+        executor runs, so concurrent decisions cannot execute the action twice; the loser gets
+        a `ValueError` (HTTP 409). If the executor fails the claim is released so the approval
+        can be retried.
+        """
         state = await self.get_run_by_approval(approval_id)
         if state is None:
             raise KeyError(f"Unknown approval_id: {approval_id}")
         if state.status != "paused":
             raise ValueError(f"Run {state.run_id} is already in status={state.status!r}")
 
-        decided_at = datetime.now(UTC)
-        state.approver_id = approver_id
-        state.decision_comment = comment
-        state.resumed_at = decided_at
-        self.priority_queue.remove(approval_id)
+        claimed = await self.redis.set(
+            self.decided_key(approval_id), decision, nx=True, ex=self.state_ttl_seconds
+        )
+        if not claimed:
+            raise ValueError(f"Approval {approval_id} is already being decided or was decided")
 
-        if decision == "approved":
-            state.result = await self.executor(state)
-            state.status = "completed"
-        else:
-            state.result = {"status": "rejected", "reason": comment or "Rejected by human reviewer"}
-            state.status = "rejected"
+        try:
+            # Re-read after winning the claim so we act on the freshest persisted state.
+            fresh = await self.get_run_by_approval(approval_id)
+            if fresh is None or fresh.status != "paused":
+                raise ValueError(f"Run {state.run_id} is already decided")
+            state = fresh
 
-        await self._save_state(state)
+            decided_at = datetime.now(UTC)
+            state.approver_id = approver_id
+            state.decision_comment = comment
+            state.resumed_at = decided_at
+
+            if decision == "approved":
+                state.result = await self.executor(state)
+                state.status = "completed"
+            else:
+                state.result = {
+                    "status": "rejected",
+                    "reason": comment or "Rejected by human reviewer",
+                }
+                state.status = "rejected"
+
+            await self._save_state(state)
+            self.priority_queue.remove(approval_id)
+        except BaseException:
+            await self.redis.delete(self.decided_key(approval_id))
+            raise
         self.audit_log.record(
             ApprovalAuditEntry(
                 approval_id=approval_id,

@@ -8,7 +8,11 @@ from typing import Any
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
-from agent_runtime.memory.tenant import TenantAccessController, TenantContext
+from agent_runtime.memory.tenant import (
+    TenantAccessController,
+    TenantContext,
+    validate_identifier,
+)
 
 
 class SessionMessage(BaseModel):
@@ -46,6 +50,8 @@ class ShortTermMemory:
 
     @staticmethod
     def build_key(tenant_id: str, session_id: str) -> str:
+        validate_identifier(tenant_id, "tenant_id")
+        validate_identifier(session_id, "session_id")
         return f"tenant:{tenant_id}:stm:{session_id}"
 
     async def save_session(

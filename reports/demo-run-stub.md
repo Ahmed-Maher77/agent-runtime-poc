@@ -22,7 +22,7 @@ Generated with a deterministic stub model — not real model quality
 - Handoff path: `analyst -> reviewer -> analyst -> reviewer`
 - Reviewer approved after revision: `True` (revisions=1)
 - Consensus decision: `scale_pool` (quorum_met=True, isolated failures=['voter-net'])
-- OTel spans captured: `6` sharing trace_id `c16459b3e1dcd3701169c393431da375` and correlation_id `demo-corr-01`
+- OTel spans captured: `6` sharing trace_id `b3ef832c503049140f90c22a4d8379bf` and correlation_id `demo-corr-01`
 
 ## 4. Structured Output Repair, Migration & Prometheus (S13-P3)
 - Attempts: `2`, repaired: `True`, migrated_from: `1.0`
@@ -30,6 +30,7 @@ Generated with a deterministic stub model — not real model quality
 
 ## 5. HITL Calibration, Pause/Resume Webhook & Fatigue Prevention (S12-P2 / P3)
 - Calibrated confidence threshold: `0.75` (TP=52, FP=11, FN=2, TN=35, recall=96.30%)
-- Paused run `c7643415387d` (`status=paused`) -> resumed via `/approvals/webhook` (`status=completed`, approver=`ahmed.maher@example.com`)
+- Paused run `067e6740ad3c` (`status=paused`) -> resumed via `/approvals/webhook` (`status=completed`, approver=`ahmed.maher@example.com`)
 - Pending priority queue size before decision: `3`; low-priority buffered: `2` -> flushed in single digest (`count=2`)
 - Approval audit entries recorded: `1`
+- Demo-only note: escalation is forced with `confidence_override`, which is disabled by default (`ENABLE_DEMO_CONFIDENCE_OVERRIDE`); the API calls used an API key bound to tenant `acme` and the webhook secret

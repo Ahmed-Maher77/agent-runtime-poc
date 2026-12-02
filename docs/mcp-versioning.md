@@ -12,7 +12,7 @@
 
 | Tool | Version | Status | Notes |
 |---|---|---|---|
-| `search_knowledge` | `2.0` | Active | Supports `query`, `tenant_id`, and `top_k` over `VectorFactStore` |
+| `search_knowledge` | `2.0` | Active | Supports `query`, optional `tenant_id` (defaults to the caller's tenant; other tenants are denied unless the key allows them), and `top_k` over `VectorFactStore` |
 | `search_knowledge_v1` | `1.0` | Deprecated | Sunset date `2027-06-01`; emits deprecation warning and delegates to `search_knowledge` with `top_k=3` |
 | `evaluate_policy` | `2.0` | Active | Deterministic policy gate (`allow`, `require_approval`, `deny`) |
 | `record_incident_note` | `2.0` | Active | Appends tenant-scoped operational event to `EpisodicMemory` |

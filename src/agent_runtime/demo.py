@@ -275,8 +275,19 @@ async def run_demo(write_report_path: Path | None = None) -> str:
         cal = calibrate_threshold(load_historical_samples(data_file))
         from agent_runtime.api.app import create_app
 
+        # In-process demo only: throwaway credentials, never reachable over a network.
+        demo_secret = "demo-only-webhook-secret"
+        demo_settings = settings.model_copy(
+            update={
+                "approval_webhook_secret": demo_secret,
+                "mcp_api_keys": "demo-api-key:demo-operator:acme",
+                "enable_demo_confidence_override": True,
+            }
+        )
+        run_headers = {"X-API-Key": "demo-api-key"}
+        approval_headers = {"X-Webhook-Secret": demo_secret}
         app = create_app(
-            settings=settings,
+            settings=demo_settings,
             redis_client=redis_client,
             llm=llm,
             metrics=metrics,
@@ -302,6 +313,7 @@ async def run_demo(write_report_path: Path | None = None) -> str:
                     "confidence_override": 0.62,
                     "priority": "high",
                 },
+                headers=run_headers,
             )
             paused_json = low_run.json()
             approval_id = paused_json["approval_id"]
@@ -316,6 +328,7 @@ async def run_demo(write_report_path: Path | None = None) -> str:
                     "confidence_override": 0.55,
                     "priority": "low",
                 },
+                headers=run_headers,
             )
             await api.post(
                 "/runs",
@@ -326,9 +339,10 @@ async def run_demo(write_report_path: Path | None = None) -> str:
                     "confidence_override": 0.58,
                     "priority": "low",
                 },
+                headers=run_headers,
             )
-            pending_before = (await api.get("/approvals/pending")).json()
-            flushed = (await api.post("/approvals/flush-batch")).json()
+            pending_before = (await api.get("/approvals/pending", headers=approval_headers)).json()
+            flushed = (await api.post("/approvals/flush-batch", headers=approval_headers)).json()
 
             resumed = (
                 await api.post(
@@ -339,9 +353,10 @@ async def run_demo(write_report_path: Path | None = None) -> str:
                         "approver_id": "ahmed.maher@example.com",
                         "comment": "Approved during demo walkthrough",
                     },
+                    headers=approval_headers,
                 )
             ).json()
-            audit_resp = (await api.get("/approvals/audit")).json()
+            audit_resp = (await api.get("/approvals/audit", headers=approval_headers)).json()
 
         c = cal.confusion
         lines.extend(
@@ -357,6 +372,9 @@ async def run_demo(write_report_path: Path | None = None) -> str:
                 f"low-priority buffered: `{pending_before['low_priority_buffered']}` "
                 f"-> flushed in single digest (`count={len(flushed['digest']['items'])}`)",
                 f"- Approval audit entries recorded: `{len(audit_resp['entries'])}`",
+                "- Demo-only note: escalation is forced with `confidence_override`, which is "
+                "disabled by default (`ENABLE_DEMO_CONFIDENCE_OVERRIDE`); the API calls used "
+                "an API key bound to tenant `acme` and the webhook secret",
                 "",
             ]
         )

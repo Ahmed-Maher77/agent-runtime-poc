@@ -15,12 +15,19 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agent_runtime.mcp_server.security import (
-    CURRENT_CALLER,
+    CURRENT_PRINCIPAL,
     APIKeyStore,
+    AuthFailureLogLimiter,
     MCPAuditLogger,
     TokenBucketRateLimiter,
+    current_principal,
 )
-from agent_runtime.memory import EpisodicMemory, TenantContext, VectorFactStore
+from agent_runtime.memory import (
+    EpisodicMemory,
+    TenantAccessDeniedError,
+    TenantContext,
+    VectorFactStore,
+)
 
 SERVER_NAME = "agent-runtime-mcp"
 SERVER_VERSION = "2.0.0"
@@ -89,7 +96,7 @@ def build_mcp_bundle(
     vstore = vector_store or VectorFactStore()
     seed_default_knowledge(vstore)
     episodic = episodic_memory or EpisodicMemory()
-    keys = api_keys or APIKeyStore()
+    keys = api_keys or APIKeyStore()  # empty store: HTTP auth fails closed
     limiter = rate_limiter or TokenBucketRateLimiter(max_requests=30, window_seconds=60.0)
     audit = audit_logger or MCPAuditLogger()
 
@@ -107,7 +114,7 @@ def build_mcp_bundle(
         *,
         deprecated: bool = False,
     ) -> str:
-        caller = CURRENT_CALLER.get()
+        caller = current_principal().caller_id
         start = time.perf_counter()
         allowed, _remaining = limiter.check(caller)
         if not allowed:
@@ -149,20 +156,25 @@ def build_mcp_bundle(
                 deprecated=deprecated,
                 detail=f"{type(exc).__name__}: {exc}",
             )
+            if isinstance(exc, TenantAccessDeniedError):
+                # ToolError text is returned to the client; other exceptions are masked by the SDK.
+                raise ToolError(str(exc)) from exc
             raise
 
     @mcp.tool(
         name="search_knowledge",
         description="Search tenant-scoped long-term vector knowledge base (v2.0).",
     )
-    def search_knowledge(query: str, tenant_id: str = "default", top_k: int = 3) -> str:
+    def search_knowledge(query: str, tenant_id: str | None = None, top_k: int = 3) -> str:
+        principal = current_principal()
+        target_tenant = tenant_id or principal.tenant_id
+
         def _exec() -> dict[str, Any]:
-            caller = CURRENT_CALLER.get()
-            ctx = TenantContext(tenant_id=tenant_id, principal_id=caller)
-            hits = vstore.search(ctx, tenant_id, query, top_k=top_k)
+            ctx = principal.tenant_context()
+            hits = vstore.search(ctx, target_tenant, query, top_k=top_k)
             return {
                 "tool_version": "2.0",
-                "tenant_id": tenant_id,
+                "tenant_id": target_tenant,
                 "results": [
                     {
                         "fact_id": h.fact.fact_id,
@@ -177,7 +189,7 @@ def build_mcp_bundle(
         return _run_audited(
             "search_knowledge",
             "2.0",
-            {"query": query, "tenant_id": tenant_id, "top_k": top_k},
+            {"query": query, "tenant_id": target_tenant, "top_k": top_k},
             _exec,
         )
 
@@ -185,11 +197,13 @@ def build_mcp_bundle(
         name="search_knowledge_v1",
         description="DEPRECATED (v1.0, sunset 2027-06-01): use search_knowledge instead.",
     )
-    def search_knowledge_v1(query: str, tenant_id: str = "default") -> str:
+    def search_knowledge_v1(query: str, tenant_id: str | None = None) -> str:
+        principal = current_principal()
+        target_tenant = tenant_id or principal.tenant_id
+
         def _exec() -> dict[str, Any]:
-            caller = CURRENT_CALLER.get()
-            ctx = TenantContext(tenant_id=tenant_id, principal_id=caller)
-            hits = vstore.search(ctx, tenant_id, query, top_k=3)
+            ctx = principal.tenant_context()
+            hits = vstore.search(ctx, target_tenant, query, top_k=3)
             return {
                 "tool_version": "1.0",
                 "deprecation_notice": DEPRECATIONS["search_knowledge_v1"]["message"],
@@ -200,7 +214,7 @@ def build_mcp_bundle(
         return _run_audited(
             "search_knowledge_v1",
             "1.0",
-            {"query": query, "tenant_id": tenant_id},
+            {"query": query, "tenant_id": target_tenant},
             _exec,
             deprecated=True,
         )
@@ -236,17 +250,20 @@ def build_mcp_bundle(
         description="Record a timestamped operational note into tenant episodic memory.",
     )
     def record_incident_note(
-        tenant_id: str,
         summary: str,
+        tenant_id: str | None = None,
         severity: str = "medium",
         session_id: str = "mcp-session",
     ) -> str:
+        principal = current_principal()
+        caller = principal.caller_id
+        target_tenant = tenant_id or principal.tenant_id
+
         def _exec() -> dict[str, Any]:
-            caller = CURRENT_CALLER.get()
-            ctx = TenantContext(tenant_id=tenant_id, principal_id=caller)
+            ctx = principal.tenant_context()
             event = episodic.record_event(
                 ctx,
-                tenant_id=tenant_id,
+                tenant_id=target_tenant,
                 session_id=session_id,
                 actor=caller,
                 event_type=f"incident_{severity}",
@@ -255,14 +272,14 @@ def build_mcp_bundle(
             return {
                 "tool_version": "2.0",
                 "event_id": event.event_id,
-                "tenant_id": tenant_id,
+                "tenant_id": target_tenant,
                 "timestamp": event.timestamp.isoformat(),
             }
 
         return _run_audited(
             "record_incident_note",
             "2.0",
-            {"tenant_id": tenant_id, "summary": summary, "severity": severity},
+            {"tenant_id": target_tenant, "summary": summary, "severity": severity},
             _exec,
         )
 
@@ -309,8 +326,7 @@ def build_mcp_bundle(
         mime_type="application/json",
     )
     def tenant_summary_resource(tenant_id: str) -> str:
-        caller = CURRENT_CALLER.get()
-        ctx = TenantContext(tenant_id=tenant_id, principal_id=caller)
+        ctx = current_principal().tenant_context()
         facts = vstore.list_facts(ctx, tenant_id)
         events = episodic.list_events(ctx, tenant_id)
         return json.dumps(
@@ -361,10 +377,12 @@ class BearerAuthASGIMiddleware:
         app: ASGIApp,
         api_keys: APIKeyStore,
         audit_logger: MCPAuditLogger,
+        failure_log_limiter: AuthFailureLogLimiter | None = None,
     ) -> None:
         self.app = app
         self.api_keys = api_keys
         self.audit_logger = audit_logger
+        self.failure_log_limiter = failure_log_limiter or AuthFailureLogLimiter()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -374,20 +392,26 @@ class BearerAuthASGIMiddleware:
         headers = {
             k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])
         }
-        caller = self.api_keys.resolve_caller(
+        principal = self.api_keys.resolve_principal(
             authorization=headers.get("authorization"),
             api_key=headers.get("x-api-key"),
         )
-        if caller is None:
-            self.audit_logger.record(
-                who="anonymous",
-                tool="http_transport",
-                tool_version=SERVER_VERSION,
-                args={"path": scope.get("path", "")},
-                status="unauthorized",
-                latency_ms=0.0,
-                detail="Missing or invalid Bearer/API key",
-            )
+        if principal is None:
+            # Sampled: unauthenticated traffic must not be able to grow the audit log unbounded.
+            should_log, suppressed = self.failure_log_limiter.should_log()
+            if should_log:
+                detail = "Missing or invalid Bearer/API key"
+                if suppressed:
+                    detail += f" ({suppressed} similar failures suppressed)"
+                self.audit_logger.record(
+                    who="anonymous",
+                    tool="http_transport",
+                    tool_version=SERVER_VERSION,
+                    args={"path": scope.get("path", "")},
+                    status="unauthorized",
+                    latency_ms=0.0,
+                    detail=detail,
+                )
             resp = JSONResponse(
                 {"error": "Unauthorized: valid Bearer token or X-API-Key required"},
                 status_code=401,
@@ -395,11 +419,11 @@ class BearerAuthASGIMiddleware:
             await resp(scope, receive, send)
             return
 
-        token = CURRENT_CALLER.set(caller)
+        token = CURRENT_PRINCIPAL.set(principal)
         try:
             await self.app(scope, receive, send)
         finally:
-            CURRENT_CALLER.reset(token)
+            CURRENT_PRINCIPAL.reset(token)
 
 
 def build_authenticated_mcp_http_app(

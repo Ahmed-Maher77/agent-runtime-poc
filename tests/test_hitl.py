@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import fakeredis.aioredis
 import httpx
+import pytest
 
 from agent_runtime.hitl import (
     ApprovalAuditLog,
@@ -14,6 +17,7 @@ from agent_runtime.hitl import (
     ApprovalRequest,
     ApprovalWorkflowManager,
     LowPriorityBatcher,
+    PausedRunState,
     Priority,
     SlackNotifier,
     calibrate_threshold,
@@ -205,4 +209,74 @@ async def test_priority_queue_ordering_and_low_priority_batching() -> None:
     assert len(sent_payloads) == 1
     assert "LOW-PRIORITY DIGEST" in sent_payloads[0]["text"]
     assert "3 pending approvals" in sent_payloads[0]["text"]
+    await redis_client.aclose()
+
+
+async def test_concurrent_decisions_execute_action_once() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis()
+    executions: list[str] = []
+
+    async def slow_executor(state: PausedRunState) -> dict[str, Any]:
+        executions.append(state.run_id)
+        await asyncio.sleep(0.05)
+        return {"executed_action": state.action}
+
+    mgr = ApprovalWorkflowManager(redis_client, threshold=0.75, executor=slow_executor)
+    paused = await mgr.evaluate_or_pause(
+        tenant_id="acme",
+        session_id="sess-race",
+        correlation_id="corr-race",
+        action="restart_primary",
+        summary="Restart primary",
+        confidence=0.4,
+    )
+    assert paused.approval_id is not None
+
+    results = await asyncio.gather(
+        mgr.handle_decision(paused.approval_id, decision="approved", approver_id="alice"),
+        mgr.handle_decision(paused.approval_id, decision="approved", approver_id="bob"),
+        return_exceptions=True,
+    )
+    successes = [r for r in results if isinstance(r, PausedRunState)]
+    conflicts = [r for r in results if isinstance(r, ValueError)]
+    assert len(executions) == 1
+    assert len(successes) == 1
+    assert len(conflicts) == 1
+    assert len(mgr.audit_log.list_entries()) == 1
+
+    # A later decision (including a conflicting reject) is also refused.
+    with pytest.raises(ValueError):
+        await mgr.handle_decision(paused.approval_id, decision="rejected", approver_id="carol")
+    assert len(executions) == 1
+    await redis_client.aclose()
+
+
+async def test_failed_executor_releases_claim_for_retry() -> None:
+    redis_client = fakeredis.aioredis.FakeRedis()
+    calls = 0
+
+    async def flaky_executor(state: PausedRunState) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("downstream unavailable")
+        return {"executed_action": state.action}
+
+    mgr = ApprovalWorkflowManager(redis_client, threshold=0.75, executor=flaky_executor)
+    paused = await mgr.evaluate_or_pause(
+        tenant_id="acme",
+        session_id="sess-retry",
+        correlation_id="corr-retry",
+        action="restart_primary",
+        summary="Restart primary",
+        confidence=0.4,
+    )
+    assert paused.approval_id is not None
+    with pytest.raises(RuntimeError):
+        await mgr.handle_decision(paused.approval_id, decision="approved", approver_id="alice")
+    retried = await mgr.handle_decision(
+        paused.approval_id, decision="approved", approver_id="alice"
+    )
+    assert retried.status == "completed"
+    assert calls == 2
     await redis_client.aclose()

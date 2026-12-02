@@ -126,7 +126,9 @@ class StructuredOutputRunner:
                     migrated_from=migrated_from,
                     raw_output=raw_output,
                 )
-            except (json.JSONDecodeError, TypeError, ValidationError, ValueError) as exc:
+            # KeyError: unknown schema_version from SchemaRegistry.get_schema is a validation
+            # failure like any other, so it goes through the repair loop.
+            except (json.JSONDecodeError, TypeError, ValidationError, ValueError, KeyError) as exc:
                 error_type = type(exc).__name__
                 error_detail = str(exc)
                 errors.append(f"attempt {attempt} ({error_type}): {error_detail}")

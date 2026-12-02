@@ -209,3 +209,29 @@ def test_working_memory_compression_enforces_token_budget() -> None:
     # Tight budget test still strictly enforced
     tight = WorkingMemoryCompressor(max_tokens=40, keep_recent=1).compress(history)
     assert total_tokens(tight) <= 40
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["a:b", "a*", "../x", "a b", "", "x" * 65, "t\nx", "tenant:evil:stm:other"],
+)
+async def test_identifier_validation_blocks_redis_key_injection(bad_id: str) -> None:
+    with pytest.raises(ValueError):
+        TenantContext(tenant_id=bad_id, principal_id="agent")
+    with pytest.raises(ValueError):
+        TenantContext(tenant_id="acme", principal_id="agent", allowed_tenants=frozenset({bad_id}))
+    with pytest.raises(ValueError):
+        ShortTermMemory.build_key(bad_id, "sess")
+    with pytest.raises(ValueError):
+        ShortTermMemory.build_key("acme", bad_id)
+
+    redis_client = fakeredis.aioredis.FakeRedis()
+    stm = ShortTermMemory(redis_client)
+    ctx = TenantContext(tenant_id="acme", principal_id="agent")
+    with pytest.raises(ValueError):
+        await stm.load_session(ctx, "acme", bad_id)
+    await redis_client.aclose()
+
+
+def test_identifier_validation_accepts_normal_ids() -> None:
+    assert ShortTermMemory.build_key("acme-1", "sess_42") == "tenant:acme-1:stm:sess_42"

@@ -7,6 +7,7 @@ from agent_runtime.memory.tenant import (
     TenantAccessController,
     TenantAccessDeniedError,
     TenantContext,
+    validate_identifier,
 )
 from agent_runtime.memory.vector_store import FactRecord, ScoredFact, VectorFactStore
 
@@ -26,4 +27,5 @@ __all__ = [
     "WorkingMemoryCompressor",
     "estimate_tokens",
     "total_tokens",
+    "validate_identifier",
 ]

@@ -41,8 +41,14 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = RuntimeSettings()
+    api_keys = APIKeyStore(settings.parse_mcp_api_keys())
+    if args.transport != "stdio" and len(api_keys) == 0:
+        parser.error(
+            "MCP_API_KEYS is not configured; refusing to start the HTTP MCP server without "
+            "keys (expected 'key:caller:tenant[|tenant2]' pairs)"
+        )
     bundle = build_mcp_bundle(
-        api_keys=APIKeyStore(settings.parse_mcp_api_keys()),
+        api_keys=api_keys,
         rate_limiter=TokenBucketRateLimiter(
             max_requests=settings.mcp_rate_limit_requests,
             window_seconds=settings.mcp_rate_limit_window_seconds,

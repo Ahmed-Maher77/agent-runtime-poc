@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+import re
+
+from pydantic import BaseModel, Field, field_validator
+
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def validate_identifier(value: str, kind: str = "identifier") -> str:
+    """Reject ids that could inject Redis key separators or other namespace characters."""
+    if not isinstance(value, str) or not _IDENTIFIER_RE.fullmatch(value):
+        raise ValueError(f"Invalid {kind}: must match [A-Za-z0-9_-]{{1,64}}")
+    return value
 
 
 class TenantAccessDeniedError(PermissionError):
@@ -16,6 +27,18 @@ class TenantContext(BaseModel):
     principal_id: str
     roles: frozenset[str] = Field(default_factory=lambda: frozenset({"reader", "writer"}))
     allowed_tenants: frozenset[str] = Field(default_factory=frozenset)
+
+    @field_validator("tenant_id")
+    @classmethod
+    def _check_tenant_id(cls, value: str) -> str:
+        return validate_identifier(value, "tenant_id")
+
+    @field_validator("allowed_tenants")
+    @classmethod
+    def _check_allowed_tenants(cls, value: frozenset[str]) -> frozenset[str]:
+        for tenant in value:
+            validate_identifier(tenant, "allowed tenant")
+        return value
 
     def can_access_tenant(self, target_tenant_id: str) -> bool:
         if target_tenant_id == self.tenant_id:

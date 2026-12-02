@@ -11,12 +11,17 @@ import pytest
 from agent_runtime.mcp_server import (
     AgentMCPClient,
     APIKeyStore,
+    AuthFailureLogLimiter,
     MCPAuditLogger,
     MCPToolWorker,
+    Principal,
     TokenBucketRateLimiter,
     build_authenticated_mcp_http_app,
     build_mcp_bundle,
+    parse_api_keys,
 )
+from agent_runtime.mcp_server.security import stdio_principal
+from agent_runtime.memory import TenantContext
 from agent_runtime.orchestration import Supervisor
 
 
@@ -102,7 +107,7 @@ async def test_mcp_stdio_rate_limiting_logged(tmp_path: Path) -> None:
 async def test_mcp_streamable_http_auth_and_session(tmp_path: Path) -> None:
     audit_path = tmp_path / "mcp_http_audit.jsonl"
     bundle = build_mcp_bundle(
-        api_keys=APIKeyStore({"secret-ops-token": "ops-client"}),
+        api_keys=APIKeyStore({"secret-ops-token": Principal("ops-client", "default")}),
         rate_limiter=TokenBucketRateLimiter(max_requests=20, window_seconds=60.0),
         audit_logger=MCPAuditLogger(audit_path),
     )
@@ -164,3 +169,138 @@ async def test_supervisor_invokes_mcp_tool_worker(tmp_path: Path) -> None:
     assert result.status == "completed"
     assert result.final_output["policy"]["decision"] == "allow"
     assert result.final_output["knowledge"]["results"][0]["fact_id"] == "kb-redis-pool"
+
+
+def test_parse_api_keys_binds_tenants_and_rejects_unbound_entries() -> None:
+    keys = parse_api_keys("k1:alice:tenant-a, k2:bob:tenant-b|tenant-c")
+    assert keys["k1"] == Principal("alice", "tenant-a")
+    assert keys["k2"].tenant_id == "tenant-b"
+    assert keys["k2"].allowed_tenants == frozenset({"tenant-c"})
+    assert parse_api_keys("") == {}
+    with pytest.raises(ValueError):
+        parse_api_keys("legacy-key:caller-without-tenant")
+    with pytest.raises(ValueError):
+        parse_api_keys("k:caller:bad:tenant")
+    with pytest.raises(ValueError):
+        parse_api_keys("k:caller:bad tenant")
+
+
+def test_api_key_store_has_no_default_keys() -> None:
+    store = APIKeyStore()
+    assert len(store) == 0
+    assert store.resolve_principal(authorization="Bearer dev-key-1") is None
+    assert store.resolve_principal(api_key="dev-key-1") is None
+
+
+def test_stdio_principal_is_tenant_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MCP_STDIO_TENANT", raising=False)
+    monkeypatch.delenv("MCP_STDIO_ALLOWED_TENANTS", raising=False)
+    assert stdio_principal().tenant_id == "default"
+    monkeypatch.setenv("MCP_STDIO_TENANT", "acme")
+    monkeypatch.setenv("MCP_STDIO_ALLOWED_TENANTS", "beta, gamma")
+    principal = stdio_principal()
+    assert principal.tenant_id == "acme"
+    assert principal.allowed_tenants == frozenset({"beta", "gamma"})
+
+
+def test_http_mcp_cli_refuses_to_start_without_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from agent_runtime.mcp_server import cli
+
+    monkeypatch.setenv("MCP_API_KEYS", "")
+    monkeypatch.chdir(tmp_path)  # no .env picked up
+    monkeypatch.setattr(
+        "sys.argv", ["cli", "--transport", "streamable-http", "--audit-log", str(tmp_path / "a")]
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main()
+    assert exc_info.value.code == 2
+
+
+def test_auth_failure_log_limiter_samples_and_reports_suppressed() -> None:
+    now = 0.0
+    limiter = AuthFailureLogLimiter(max_per_window=2, window_seconds=10.0, clock=lambda: now)
+    assert limiter.should_log() == (True, 0)
+    assert limiter.should_log() == (True, 0)
+    assert limiter.should_log() == (False, 0)
+    assert limiter.should_log() == (False, 0)
+    now = 11.0
+    assert limiter.should_log() == (True, 2)
+
+
+async def test_mcp_unauthorized_flood_does_not_write_unbounded_audit_lines(
+    tmp_path: Path,
+) -> None:
+    audit_path = tmp_path / "flood_audit.jsonl"
+    bundle = build_mcp_bundle(
+        api_keys=APIKeyStore({"k": Principal("ops", "default")}),
+        audit_logger=MCPAuditLogger(audit_path),
+    )
+    asgi_app = build_authenticated_mcp_http_app(bundle, transport="streamable-http")
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=asgi_app), base_url="http://127.0.0.1:8000"
+    ) as raw_client:
+        for _ in range(50):
+            resp = await raw_client.post("/", headers={"X-API-Key": "nope"}, json={})
+            assert resp.status_code == 401
+    assert 0 < len(bundle.audit_logger.entries) <= 5
+
+
+async def test_mcp_http_tool_calls_are_denied_across_tenants(tmp_path: Path) -> None:
+    bundle = build_mcp_bundle(
+        api_keys=APIKeyStore(
+            {
+                "key-tenant-a": Principal("agent-a", "tenant-a"),
+                "key-multi": Principal("agent-multi", "tenant-a", frozenset({"tenant-b"})),
+            }
+        ),
+        audit_logger=MCPAuditLogger(tmp_path / "xt_audit.jsonl"),
+    )
+    seed_ctx = TenantContext(tenant_id="tenant-b", principal_id="seed")
+    bundle.vector_store.add_facts(
+        seed_ctx, "tenant-b", [("b-secret", "secrets", "tenant b secret")]
+    )
+    bundle.vector_store.add_facts(
+        TenantContext(tenant_id="tenant-a", principal_id="seed"),
+        "tenant-a",
+        [("a-fact", "ops", "tenant a runbook")],
+    )
+    asgi_app = build_authenticated_mcp_http_app(bundle, transport="streamable-http")
+    client = AgentMCPClient()
+
+    async with bundle.server.session_manager.run():
+        async with client.connect_streamable_http(
+            "http://127.0.0.1:8000/",
+            bearer_token="key-tenant-a",
+            transport=httpx2.ASGITransport(app=asgi_app),
+        ) as session:
+            # Omitted tenant defaults to the authenticated tenant.
+            own = await client.call_tool_json(session, "search_knowledge", {"query": "runbook"})
+            assert own["tenant_id"] == "tenant-a"
+            assert own["results"][0]["fact_id"] == "a-fact"
+
+            for tool, args in [
+                ("search_knowledge", {"query": "secret", "tenant_id": "tenant-b"}),
+                ("search_knowledge_v1", {"query": "secret", "tenant_id": "tenant-b"}),
+                ("record_incident_note", {"summary": "x", "tenant_id": "tenant-b"}),
+            ]:
+                with pytest.raises(RuntimeError, match="denied"):
+                    await client.call_tool_json(session, tool, args)
+
+            with pytest.raises(Exception, match="tenant-b"):
+                await session.read_resource("runtime://tenants/tenant-b/summary")
+
+        async with client.connect_streamable_http(
+            "http://127.0.0.1:8000/",
+            bearer_token="key-multi",
+            transport=httpx2.ASGITransport(app=asgi_app),
+        ) as session:
+            allowed = await client.call_tool_json(
+                session, "search_knowledge", {"query": "secret", "tenant_id": "tenant-b"}
+            )
+            assert allowed["results"][0]["fact_id"] == "b-secret"
+
+    denied = [e for e in bundle.audit_logger.entries if e.status == "error"]
+    assert len(denied) == 3
+    assert all("TenantAccessDeniedError" in (e.detail or "") for e in denied)

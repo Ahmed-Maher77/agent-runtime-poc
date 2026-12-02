@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+if TYPE_CHECKING:
+    from agent_runtime.mcp_server.security import Principal
 
 
 class RuntimeSettings(BaseSettings):
@@ -21,24 +26,23 @@ class RuntimeSettings(BaseSettings):
     embedder_provider: str = "hashing"
     redis_url: str | None = None
 
-    mcp_api_keys: str = "dev-key-1:demo-agent,ops-key-1:ops-client"
+    # `key:caller:tenant[|tenant2...]` pairs, comma-separated. No default: with no keys
+    # configured the HTTP MCP server refuses to start and the API rejects every /runs call.
+    mcp_api_keys: str = ""
     mcp_rate_limit_requests: int = 30
     mcp_rate_limit_window_seconds: float = 60.0
 
     slack_webhook_url: str | None = None
+    # Shared secret guarding /approvals/*. When unset those endpoints return 503 (fail closed).
     approval_webhook_secret: str | None = None
+    # Test/demo only: lets POST /runs accept `confidence_override`. Never enable in production.
+    enable_demo_confidence_override: bool = False
 
     otel_console_export: bool = False
     audit_log_dir: str = "runtime_logs"
 
-    def parse_mcp_api_keys(self) -> dict[str, str]:
-        """Parse comma-separated `key:caller_id` pairs into a lookup dict."""
-        mapping: dict[str, str] = {}
-        for raw_entry in self.mcp_api_keys.split(","):
-            entry = raw_entry.strip()
-            if not entry or ":" not in entry:
-                continue
-            token, caller_id = entry.split(":", 1)
-            if token.strip() and caller_id.strip():
-                mapping[token.strip()] = caller_id.strip()
-        return mapping
+    def parse_mcp_api_keys(self) -> dict[str, Principal]:
+        """Parse `key:caller:tenant[|tenant2...]` entries into a key -> Principal lookup."""
+        from agent_runtime.mcp_server.security import parse_api_keys  # avoid import cycle
+
+        return parse_api_keys(self.mcp_api_keys)

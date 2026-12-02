@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import hmac
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import fakeredis.aioredis
-from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
@@ -26,13 +27,23 @@ from agent_runtime.llm import FakeLLM, LLMMessage, LLMProvider, build_llm_from_e
 from agent_runtime.mcp_server import (
     APIKeyStore,
     MCPAuditLogger,
+    Principal,
     TokenBucketRateLimiter,
     build_authenticated_mcp_http_app,
     build_mcp_bundle,
 )
-from agent_runtime.memory import EpisodicMemory, ShortTermMemory, TenantContext, VectorFactStore
+from agent_runtime.memory import (
+    EpisodicMemory,
+    ShortTermMemory,
+    TenantAccessController,
+    TenantAccessDeniedError,
+    TenantContext,
+    VectorFactStore,
+)
 from agent_runtime.orchestration import (
     AnalystWorker,
+    LoopDetectedError,
+    MaxStepsExceededError,
     ResearchWorker,
     ReviewerWorker,
     Supervisor,
@@ -45,12 +56,22 @@ from agent_runtime.structured import (
 )
 from agent_runtime.telemetry import TracingManager
 
+_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+
 
 class RunRequest(BaseModel):
-    """Input payload for `POST /runs`."""
+    """Input payload for `POST /runs`.
 
-    tenant_id: str = "default"
-    session_id: str = "default-session"
+    `tenant_id` is optional and defaults to the authenticated principal's tenant; a different
+    tenant is rejected unless the principal's key explicitly allows it.
+
+    `confidence_override` is a test/demo-only escape hatch. It is rejected with 403 unless the
+    server runs with `ENABLE_DEMO_CONFIDENCE_OVERRIDE=true` and must stay off in production,
+    because it lets a caller skip human approval.
+    """
+
+    tenant_id: str | None = Field(default=None, pattern=_ID_PATTERN)
+    session_id: str = Field(default="default-session", pattern=_ID_PATTERN)
     task: str
     confidence_override: float | None = Field(default=None, ge=0.0, le=1.0)
     priority: Priority = Priority.NORMAL
@@ -58,12 +79,55 @@ class RunRequest(BaseModel):
 
 
 class ApprovalWebhookPayload(BaseModel):
-    """Human decision payload sent to `POST /approvals/webhook`."""
+    """Human decision payload sent to `POST /approvals/webhook`.
+
+    `approver_id` is asserted by the authenticated caller that holds the webhook secret; the
+    service does not verify it against an identity provider. If the caller also sends an
+    `X-Approver-Id` header it must match this field.
+    """
 
     approval_id: str
     decision: Literal["approved", "rejected"]
     approver_id: str
     comment: str = ""
+
+
+def require_principal(
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+    x_api_key: Annotated[str | None, Header()] = None,
+) -> Principal:
+    """Authenticate the caller with the same Bearer / X-API-Key store used by the MCP server."""
+    store: APIKeyStore = request.app.state.api_keys
+    principal = store.resolve_principal(authorization=authorization, api_key=x_api_key)
+    if principal is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: valid Bearer token or X-API-Key required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return principal
+
+
+def require_approval_secret(
+    request: Request,
+    x_webhook_secret: Annotated[str | None, Header()] = None,
+) -> None:
+    """Fail closed: 503 when no secret is configured, 403 when the header does not match."""
+    secret: str | None = request.app.state.settings.approval_webhook_secret
+    if not secret:
+        raise HTTPException(
+            status_code=503,
+            detail="Approval endpoints disabled: APPROVAL_WEBHOOK_SECRET is not configured",
+        )
+    if x_webhook_secret is None or not hmac.compare_digest(
+        x_webhook_secret.encode("utf-8"), secret.encode("utf-8")
+    ):
+        raise HTTPException(status_code=403, detail="Invalid webhook secret")
+
+
+PrincipalDep = Annotated[Principal, Depends(require_principal)]
+ApprovalAuthDep = Annotated[None, Depends(require_approval_secret)]
 
 
 def _resolve_calibrated_threshold(data_path: Path | None = None) -> float:
@@ -84,6 +148,7 @@ def create_app(
     metrics: StructuredOutputMetrics | None = None,
     slack_notifier: SlackNotifier | None = None,
     audit_dir: Path | None = None,
+    supervisor: Supervisor | None = None,
 ) -> FastAPI:
     """Create a configured FastAPI application instance."""
     cfg = settings or RuntimeSettings()
@@ -108,10 +173,12 @@ def create_app(
     stm = ShortTermMemory(redis)
     threshold = _resolve_calibrated_threshold()
 
+    api_keys = APIKeyStore(cfg.parse_mcp_api_keys())
+    acl = TenantAccessController()
     mcp_bundle = build_mcp_bundle(
         vector_store=vector_store,
         episodic_memory=episodic_memory,
-        api_keys=APIKeyStore(cfg.parse_mcp_api_keys()),
+        api_keys=api_keys,
         rate_limiter=TokenBucketRateLimiter(
             max_requests=cfg.mcp_rate_limit_requests,
             window_seconds=cfg.mcp_rate_limit_window_seconds,
@@ -120,7 +187,7 @@ def create_app(
     )
     mcp_http_app = build_authenticated_mcp_http_app(mcp_bundle, transport="streamable-http")
 
-    supervisor = Supervisor(
+    resolved_supervisor = supervisor or Supervisor(
         workers=[
             ResearchWorker(),
             AnalystWorker(route_to_reviewer=True),
@@ -172,14 +239,35 @@ def create_app(
         return Response(content=payload, media_type=content_type)
 
     @app.post("/runs")
-    async def create_run(req: RunRequest) -> dict[str, Any]:
+    async def create_run(req: RunRequest, principal: PrincipalDep) -> dict[str, Any]:
+        ctx = principal.tenant_context()
+        tenant_id = req.tenant_id or principal.tenant_id
+        try:
+            acl.authorize_write(ctx, tenant_id)
+        except TenantAccessDeniedError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if req.confidence_override is not None and not cfg.enable_demo_confidence_override:
+            raise HTTPException(
+                status_code=403,
+                detail="confidence_override is disabled (test/demo-only setting)",
+            )
+
         correlation_id = uuid.uuid4().hex[:12]
-        orch = await supervisor.run(
-            req.task,
-            initial_agent="analyst",
-            payload=req.payload,
-            correlation_id=correlation_id,
-        )
+        try:
+            orch = await resolved_supervisor.run(
+                req.task,
+                initial_agent="analyst",
+                payload=req.payload,
+                correlation_id=correlation_id,
+            )
+        except LoopDetectedError as exc:
+            raise HTTPException(
+                status_code=409, detail={"error": "loop_detected", "message": str(exc)}
+            ) from exc
+        except MaxStepsExceededError as exc:
+            raise HTTPException(
+                status_code=409, detail={"error": "max_steps_exceeded", "message": str(exc)}
+            ) from exc
         confidence = (
             req.confidence_override
             if req.confidence_override is not None
@@ -211,10 +299,9 @@ def create_app(
             target_version="2.0",
         )
 
-        ctx = TenantContext(tenant_id=req.tenant_id, principal_id="runtime-api")
         episodic_memory.record_event(
             ctx,
-            tenant_id=req.tenant_id,
+            tenant_id=tenant_id,
             session_id=req.session_id,
             actor="supervisor",
             event_type="run_evaluated",
@@ -222,7 +309,7 @@ def create_app(
         )
 
         state = await hitl.evaluate_or_pause(
-            tenant_id=req.tenant_id,
+            tenant_id=tenant_id,
             session_id=req.session_id,
             correlation_id=correlation_id,
             action=req.task,
@@ -233,24 +320,30 @@ def create_app(
         )
         await stm.save_session(
             ctx,
-            state=await _build_session_state(stm, ctx, req, state.approval_id, state.run_id),
+            state=await _build_session_state(
+                stm, ctx, tenant_id, req, state.approval_id, state.run_id
+            ),
         )
         return state.model_dump(mode="json")
 
     @app.get("/runs/{run_id}")
-    async def get_run(run_id: str) -> dict[str, Any]:
+    async def get_run(run_id: str, principal: PrincipalDep) -> dict[str, Any]:
         state = await hitl.get_run(run_id)
-        if state is None:
+        # 404 (not 403) for other tenants' runs so run ids cannot be probed across tenants.
+        if state is None or not principal.tenant_context().can_access_tenant(state.tenant_id):
             raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found")
         return state.model_dump(mode="json")
 
     @app.post("/approvals/webhook")
     async def approval_webhook(
         payload: ApprovalWebhookPayload,
-        x_webhook_secret: str | None = Header(default=None),
+        _auth: ApprovalAuthDep,
+        x_approver_id: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
-        if cfg.approval_webhook_secret and x_webhook_secret != cfg.approval_webhook_secret:
-            raise HTTPException(status_code=403, detail="Invalid webhook secret")
+        if x_approver_id is not None and x_approver_id != payload.approver_id:
+            raise HTTPException(
+                status_code=403, detail="X-Approver-Id does not match payload approver_id"
+            )
         try:
             updated = await hitl.handle_decision(
                 payload.approval_id,
@@ -265,7 +358,7 @@ def create_app(
         return updated.model_dump(mode="json")
 
     @app.get("/approvals/pending")
-    async def pending_approvals() -> dict[str, Any]:
+    async def pending_approvals(_auth: ApprovalAuthDep) -> dict[str, Any]:
         ordered = hitl.priority_queue.list_ordered()
         return {
             "pending": [item.model_dump(mode="json") for item in ordered],
@@ -273,20 +366,22 @@ def create_app(
         }
 
     @app.post("/approvals/flush-batch")
-    async def flush_low_priority_batch() -> dict[str, Any]:
+    async def flush_low_priority_batch(_auth: ApprovalAuthDep) -> dict[str, Any]:
         digest = await hitl.flush_low_priority_batch()
         if digest is None:
             return {"flushed": False, "count": 0}
         return {"flushed": True, "digest": digest.model_dump(mode="json")}
 
     @app.get("/approvals/audit")
-    async def approval_audit() -> dict[str, Any]:
+    async def approval_audit(_auth: ApprovalAuthDep) -> dict[str, Any]:
         return {
             "entries": [e.model_dump(mode="json") for e in hitl.audit_log.list_entries()],
         }
 
     # Expose internals on app.state for direct inspection in tests/demos
     app.state.hitl = hitl
+    app.state.settings = cfg
+    app.state.api_keys = api_keys
     app.state.metrics = resolved_metrics
     app.state.structured_runner = structured_runner
     app.state.tracing = tracing
@@ -297,17 +392,18 @@ def create_app(
 async def _build_session_state(
     stm: ShortTermMemory,
     ctx: TenantContext,
+    tenant_id: str,
     req: RunRequest,
     approval_id: str | None,
     run_id: str,
 ) -> Any:
     from agent_runtime.memory import SessionMessage, SessionState
 
-    existing = await stm.load_session(ctx, req.tenant_id, req.session_id)
+    existing = await stm.load_session(ctx, tenant_id, req.session_id)
     messages = list(existing.messages) if existing else []
     messages.append(SessionMessage(role="user", content=req.task))
     return SessionState(
-        tenant_id=req.tenant_id,
+        tenant_id=tenant_id,
         session_id=req.session_id,
         messages=messages,
         variables={"last_run_id": run_id},

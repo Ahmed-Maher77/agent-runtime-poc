@@ -134,3 +134,48 @@ def test_regression_replay_catches_candidate_schema_breaks() -> None:
     assert candidate.passed_cases == 1
     assert candidate.failed_cases == 3
     assert candidate.violation_rate == pytest.approx(0.75)
+
+
+async def test_unknown_schema_version_triggers_repair_not_keyerror() -> None:
+    registry = build_default_registry()
+    unknown = (
+        '{"schema_version": "3.0", "summary": "Future format", "severity": "low", '
+        '"confidence": 0.9, '
+        '"actions": [{"description": "Check logs", "priority": "low"}]}'
+    )
+    valid = (
+        '{"schema_version": "2.0", "summary": "Repaired", "severity": "low", '
+        '"confidence": 0.9, '
+        '"actions": [{"description": "Check logs", "priority": "low"}]}'
+    )
+    llm = FakeLLM(responses=[unknown, valid])
+    metrics = StructuredOutputMetrics()
+    runner = StructuredOutputRunner(
+        llm, metrics=metrics, registry=registry, max_attempts=3, base_delay_s=0.0
+    )
+    res = await runner.generate_structured(
+        [LLMMessage(role="user", content="Analyze")],
+        AgentAnalysisV2,
+        schema_name="AgentAnalysis",
+        target_version="2.0",
+    )
+    assert res.attempts == 2
+    assert res.repaired is True
+    assert res.value.summary == "Repaired"
+
+    # Persistently unknown versions exhaust the loop with the normal error, not a raw KeyError.
+    bad_runner = StructuredOutputRunner(
+        FakeLLM(responses=[unknown, unknown]),
+        registry=registry,
+        max_attempts=2,
+        base_delay_s=0.0,
+    )
+    with pytest.raises(StructuredOutputExhaustedError) as exc_info:
+        await bad_runner.generate_structured(
+            [LLMMessage(role="user", content="Analyze")],
+            AgentAnalysisV2,
+            schema_name="AgentAnalysis",
+            target_version="2.0",
+        )
+    assert exc_info.value.attempts == 2
+    assert "3.0" in exc_info.value.last_errors[0]

@@ -87,8 +87,11 @@ Copy [.env.example](.env.example) to `.env` and adjust as needed. The defaults r
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Ollama adapter (optional) |
 | `EMBEDDER_PROVIDER` | `hashing`, `tfidf_svd` or `openai` |
 | `REDIS_URL` | Redis for short-term memory and HITL state. If unset, the API falls back to in-process `fakeredis` |
-| `MCP_API_KEYS` | Comma-separated `key:caller_id` pairs for MCP HTTP auth |
-| `SLACK_WEBHOOK_URL`, `APPROVAL_WEBHOOK_SECRET` | Optional Slack notifications and approval-webhook secret |
+| `MCP_API_KEYS` | Comma-separated `key:caller:tenant[\|tenant2...]` entries used for MCP HTTP auth and for `POST /runs` / `GET /runs/{id}`. Each key is bound to a home tenant (plus optional extra allowed tenants). There is no default: with no keys the HTTP MCP server refuses to start and the run endpoints reject every call. **The values in `.env.example` and the compose file are placeholders; change them.** |
+| `APPROVAL_WEBHOOK_SECRET` | Required `X-Webhook-Secret` for every `/approvals/*` endpoint (compared in constant time). If unset those endpoints return `503`. `approver_id` is asserted by the caller that holds this secret and is not verified against an identity provider; an optional `X-Approver-Id` header must match it if sent |
+| `SLACK_WEBHOOK_URL` | Optional Slack notifications |
+| `ENABLE_DEMO_CONFIDENCE_OVERRIDE` | Test/demo only (default `false`). When `true`, `POST /runs` honours `confidence_override`, which skips human approval; otherwise such requests get `403` |
+| `MCP_STDIO_TENANT`, `MCP_STDIO_ALLOWED_TENANTS` | Tenant binding of the local stdio MCP transport (default tenant `default`) |
 | `OTEL_CONSOLE_EXPORT` | Print OpenTelemetry spans to the console |
 
 ### Run the CLI demo
@@ -109,6 +112,8 @@ Open http://127.0.0.1:8000/docs for the interactive docs.
 
 ### Run with Docker Compose (API + Redis)
 
+Compose requires `MCP_API_KEYS` and `APPROVAL_WEBHOOK_SECRET` (copy `.env.example` to `.env` and replace the placeholder values with your own secrets; the placeholders are not safe to expose):
+
 ```bash
 docker compose up --build
 ```
@@ -122,7 +127,7 @@ uv run python -m agent_runtime.mcp_server.cli --transport stdio
 uv run python -m agent_runtime.mcp_server.cli --transport streamable-http --port 8001
 ```
 
-The API also mounts an authenticated MCP endpoint at `/mcp`.
+The API also mounts an authenticated MCP endpoint at `/mcp`. Every MCP tool call and every `/runs` request runs as the tenant its API key is bound to; asking for another tenant fails with `TenantAccessDeniedError` (MCP) or `403` (API) unless that key lists the tenant as allowed. Tenant and session ids must match `^[A-Za-z0-9_-]{1,64}$`.
 
 ## API endpoints
 
@@ -130,12 +135,12 @@ The API also mounts an authenticated MCP endpoint at `/mcp`.
 |---|---|---|
 | GET | `/health` | Provider, model and calibrated escalation threshold |
 | GET | `/metrics` | Prometheus exposition (structured-output counters and violation rate) |
-| POST | `/runs` | Run the supervisor workflow for a task; may pause for human approval |
-| GET | `/runs/{run_id}` | Fetch a persisted run (404 if unknown) |
-| POST | `/approvals/webhook` | Approve or reject a paused run (optional `X-Webhook-Secret` header) |
-| GET | `/approvals/pending` | Pending approvals in priority order, plus buffered low-priority count |
-| POST | `/approvals/flush-batch` | Flush buffered low-priority requests as one digest |
-| GET | `/approvals/audit` | Approval audit entries |
+| POST | `/runs` | Run the supervisor workflow for a task; may pause for human approval. Needs `Authorization: Bearer <key>` or `X-API-Key`; the tenant comes from the key (a body `tenant_id` for another tenant gets `403`). Loop or max-step failures return `409` |
+| GET | `/runs/{run_id}` | Fetch a persisted run for the caller's tenant (404 if unknown or owned by another tenant) |
+| POST | `/approvals/webhook` | Approve or reject a paused run (`X-Webhook-Secret` required; `409` if already decided, including concurrent decisions) |
+| GET | `/approvals/pending` | Pending approvals in priority order, plus buffered low-priority count (`X-Webhook-Secret` required) |
+| POST | `/approvals/flush-batch` | Flush buffered low-priority requests as one digest (`X-Webhook-Secret` required) |
+| GET | `/approvals/audit` | Approval audit entries (`X-Webhook-Secret` required) |
 | - | `/mcp` | Mounted MCP streamable HTTP app (Bearer or `X-API-Key` auth) |
 
 ## Project structure
@@ -218,6 +223,10 @@ Numbers below are copied from the files in [reports/](reports/).
 | Redis short-term memory and pause/resume | Real `redis.asyncio` client. Local tests use `fakeredis`; CI runs the integration test against `redis:7-alpine`. The API also falls back to `fakeredis` when `REDIS_URL` is unset |
 | LLM provider | HTTP adapters (`OpenAICompatibleProvider`, `OllamaProvider`) are tested with `httpx.MockTransport`. The demo, tests and reports use the `FakeLLM` stub, so no real model quality is measured |
 | Slack notifier | Real `httpx` client that posts when `SLACK_WEBHOOK_URL` is set and is a no-op otherwise; mocked in offline tests |
+| Approval queue, low-priority batcher, approval audit list | In-process only. The priority queue, the batcher buffer and the in-memory audit list are not durable and are lost on restart (only `PausedRunState` and the approval index live in Redis; the JSONL audit file is append-only on local disk). Decisions are claimed atomically in Redis so concurrent approvals run the action once |
+| "Resume" of a paused run | Updates the stored run record and calls the configured `ResumeExecutor` (by default a stub that echoes the action). It does not restart or continue a real agent run |
+| `POST /runs` | Uses canned payloads: with the default `FakeLLM` the structured analysis is a fixed template and worker confidences are hard-coded, so the confidence that drives escalation is not model-derived. `confidence_override` exists only behind a demo/test flag |
+| Calibration and benchmark data | `data/historical_confidence.json` and `data/memory_benchmark_facts.json` are hand-written synthetic datasets, and the calibration and retrieval numbers are evaluated in-sample (no held-out split), so they demonstrate the method rather than real-world performance |
 
 ## Documentation
 

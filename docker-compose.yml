@@ -21,7 +21,9 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
-      MCP_API_KEYS: ${MCP_API_KEYS:-dev-key-1:demo-agent,ops-key-1:ops-client}
+      # Required, no defaults: set both in your shell or .env (see .env.example).
+      MCP_API_KEYS: ${MCP_API_KEYS:?set MCP_API_KEYS as key:caller:tenant pairs}
+      APPROVAL_WEBHOOK_SECRET: ${APPROVAL_WEBHOOK_SECRET:?set APPROVAL_WEBHOOK_SECRET}
     depends_on:
       redis:
         condition: service_healthy
