@@ -30,12 +30,12 @@ Fixture: `tests/fixtures/recorded_model_outputs.json`
 
 ```text
 structured_output_attempts_total{schema="AgentAnalysis",version="2.0"} 5.0
-structured_output_attempts_created{schema="AgentAnalysis",version="2.0"} 1.79622579457175e+09
+structured_output_attempts_created{schema="AgentAnalysis",version="2.0"} 1.7962273832336605e+09
 structured_output_violations_total{error_type="JSONDecodeError",schema="AgentAnalysis",version="2.0"} 1.0
 structured_output_violations_total{error_type="ValidationError",schema="AgentAnalysis",version="2.0"} 1.0
-structured_output_violations_created{error_type="JSONDecodeError",schema="AgentAnalysis",version="2.0"} 1.79622579457175e+09
-structured_output_violations_created{error_type="ValidationError",schema="AgentAnalysis",version="2.0"} 1.796225794574404e+09
+structured_output_violations_created{error_type="JSONDecodeError",schema="AgentAnalysis",version="2.0"} 1.7962273832346623e+09
+structured_output_violations_created{error_type="ValidationError",schema="AgentAnalysis",version="2.0"} 1.796227383236662e+09
 structured_output_repairs_succeeded_total{schema="AgentAnalysis",version="2.0"} 2.0
-structured_output_repairs_succeeded_created{schema="AgentAnalysis",version="2.0"} 1.796225794574404e+09
+structured_output_repairs_succeeded_created{schema="AgentAnalysis",version="2.0"} 1.796227383236662e+09
 structured_output_violation_rate{schema="AgentAnalysis",version="2.0"} 0.4
 ```
