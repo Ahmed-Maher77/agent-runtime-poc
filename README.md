@@ -1,128 +1,237 @@
 # agent-runtime-poc
 
-A Python 3.11+ multi-agent runtime POC featuring supervisor-worker orchestration with loop guards and OpenTelemetry correlation tracing, Pydantic structured-output repair and schema migration, tenant-isolated hybrid memory, an official `mcp` SDK server/client, and calibrated human-in-the-loop (HITL) escalation with Redis pause/resume.
+[![CI](https://github.com/Ahmed-Maher77/agent-runtime-poc/actions/workflows/ci.yml/badge.svg)](https://github.com/Ahmed-Maher77/agent-runtime-poc/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11%2B-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+A proof of concept for a production-oriented multi-agent runtime in Python. It combines supervisor-worker orchestration with loop guards and OpenTelemetry correlation tracing, Pydantic structured-output repair with schema migration, tenant-isolated hybrid memory, an MCP server and client built on the official `mcp` SDK, and calibrated human-in-the-loop (HITL) escalation with Redis-backed pause and resume. Everything is exposed through a FastAPI service and a runnable CLI demo, and runs offline against a deterministic stub model.
+
+## Screenshot
+
+The FastAPI service's interactive OpenAPI docs (`/docs`), captured from a local `uvicorn` run:
+
+![Swagger UI listing the runtime's endpoints](docs/images/api-docs.png)
+
+## Features
+
+**Orchestration**
+- Supervisor-worker topology with dynamic routing, Pydantic handoff schemas, a max-step limit and a TTL visited-state loop guard.
+- Bidirectional handoffs (analyst and reviewer), partial-failure isolation and quorum consensus voting.
+- Per-agent OpenTelemetry spans that share a correlation ID and W3C `traceparent`.
+
+**Structured output**
+- Repair loop that re-prompts with the validation error and the failed output, with exponential backoff and a maximum number of attempts.
+- Versioned schema registry with v1 to v2 migration.
+- Prometheus metrics (including `structured_output_violation_rate`) and a regression replay over recorded model outputs.
+
+**Memory**
+- Redis short-term memory with TTL and session-state serialization.
+- Vector fact store with local embedders (`TfidfSvdEmbedder`, `HashingEmbedder`) or an OpenAI-compatible remote embedder.
+- Episodic timestamped event log, per-tenant namespaces with read/write ACLs, and budgeted working-memory compression.
+
+**MCP server**
+- Official `mcp` SDK server exposing tools, resources and prompts over `stdio` and streamable HTTP/SSE, plus a client session integration.
+- Bearer / `X-API-Key` authentication on HTTP, per-caller rate limiting and a JSONL audit log (`who`, `tool`, `args_hash`, `status`, `latency_ms`).
+- Versioning and deprecation notices (see [docs/mcp-versioning.md](docs/mcp-versioning.md)).
+
+**Human-in-the-loop**
+- Confidence threshold calibrated on a labeled historical set.
+- Approval webhook that pauses and resumes runs, with Redis state persistence.
+- Priority queue, low-priority batching into a digest to limit reviewer fatigue, an approval audit log, and an optional Slack incoming-webhook notifier.
 
 ## Architecture
 
 ```mermaid
 flowchart TB
-    User["CLI Demo / FastAPI Client"] --> API["FastAPI Service (src/agent_runtime/api/app.py)"]
-    API --> Sup["Supervisor & Loop Guard (S07)"]
-    Sup --> Workers["Specialists: Researcher / Analyst <-> Reviewer / MCPToolWorker"]
-    Sup --> Consensus["Quorum Consensus Engine"]
-    API --> SO["Structured Output Runner & SchemaRegistry v1->v2 (S13)"]
-    SO --> Metrics["Prometheus /metrics (violation_rate)"]
-    Sup --> OTel["OpenTelemetry Spans (correlation_id + traceparent)"]
+    User["CLI demo / API client"] --> API["FastAPI service<br/>api/app.py"]
+    API --> Sup["Supervisor + loop guard"]
+    Sup --> Workers["Workers: researcher, analyst, reviewer, MCP tool worker"]
+    Sup --> Consensus["Quorum consensus"]
+    Sup --> OTel["OpenTelemetry spans<br/>correlation_id + traceparent"]
+    API --> SO["Structured output runner<br/>schema registry v1 to v2"]
+    SO --> Metrics["Prometheus /metrics"]
 
-    API --> Mem["Memory & Tenant ACLs (S09)"]
-    Mem --> STM["Redis Short-Term Memory (TTL)"]
-    Mem --> Vec["VectorFactStore (TF-IDF+SVD / Hashing / OpenAI)"]
-    Mem --> Epi["EpisodicMemory (Timestamped Events)"]
-    Mem --> Comp["WorkingMemoryCompressor (Token Budget)"]
+    API --> Mem["Memory + tenant ACLs"]
+    Mem --> STM["Redis short-term memory"]
+    Mem --> Vec["Vector fact store"]
+    Mem --> Epi["Episodic memory"]
+    Mem --> Comp["Working-memory compressor"]
 
-    Workers --> MCPClient["Official MCP ClientSession (S11)"]
-    MCPClient <-->|stdio / HTTP+SSE Bearer Auth| MCPServer["MCPServer (Rate Limit + JSONL Audit)"]
-    API -->|/mcp| MCPServer
+    Workers --> MCPClient["MCP ClientSession"]
+    MCPClient <-->|"stdio or streamable HTTP"| MCPServer["MCP server<br/>auth, rate limit, JSONL audit"]
+    API -->|"/mcp"| MCPServer
 
-    API --> HITL["HITL ApprovalWorkflowManager (S12)"]
-    HITL --> Cal["Calibrated Threshold"]
-    HITL --> PQ["PriorityQueue + LowPriorityBatcher"]
-    HITL --> Slack["Optional Slack Webhook"]
-    API -->|/approvals/webhook| HITL
+    API --> HITL["HITL approval workflow"]
+    HITL --> Cal["Calibrated threshold"]
+    HITL --> PQ["Priority queue + low-priority batcher"]
+    HITL --> Slack["Optional Slack webhook"]
+    API -->|"/approvals/webhook"| HITL
 ```
 
-## Quickstart & How to Run
+## Quick start
 
-### 1. Install Dependencies (`uv`)
+Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). CI uses Python 3.12.
+
 ```bash
 uv sync --python 3.12
 ```
 
-### 2. Run the End-to-End CLI Demo
+### Configuration
+
+Copy [.env.example](.env.example) to `.env` and adjust as needed. The defaults run fully offline.
+
+| Variable | Purpose |
+|---|---|
+| `LLM_PROVIDER` | `fake` (default), `openai` or `ollama` |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | OpenAI-compatible adapter (optional) |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Ollama adapter (optional) |
+| `EMBEDDER_PROVIDER` | `hashing`, `tfidf_svd` or `openai` |
+| `REDIS_URL` | Redis for short-term memory and HITL state. If unset, the API falls back to in-process `fakeredis` |
+| `MCP_API_KEYS` | Comma-separated `key:caller_id` pairs for MCP HTTP auth |
+| `SLACK_WEBHOOK_URL`, `APPROVAL_WEBHOOK_SECRET` | Optional Slack notifications and approval-webhook secret |
+| `OTEL_CONSOLE_EXPORT` | Print OpenTelemetry spans to the console |
+
+### Run the CLI demo
+
 ```bash
 uv run python -m agent_runtime.demo
-```
-To regenerate the demo transcript report (`reports/demo-run-stub.md`):
-```bash
+# regenerate the transcript report
 uv run python -m agent_runtime.demo --write-report reports/demo-run-stub.md
 ```
 
-### 3. Run the FastAPI Service
-```bash
-uv run uvicorn agent_runtime.api.app:app --host 0.0.0.0 --port 8000
-```
-Key endpoints:
-- `GET /health` — runtime provider and calibrated threshold status
-- `GET /metrics` — Prometheus exposition format (`structured_output_violation_rate`, counters)
-- `POST /runs` / `GET /runs/{run_id}` — execute or inspect persisted runs
-- `POST /approvals/webhook` — resume or reject paused HITL runs
-- `GET /approvals/pending`, `POST /approvals/flush-batch`, `GET /approvals/audit`
-- `/mcp` — Bearer/`X-API-Key`-authenticated MCP streamable HTTP endpoint
+### Run the API
 
-### 4. Run with Docker Compose (App + Redis)
+```bash
+uv run uvicorn agent_runtime.api.app:app --host 127.0.0.1 --port 8000
+```
+
+Open http://127.0.0.1:8000/docs for the interactive docs.
+
+### Run with Docker Compose (API + Redis)
+
 ```bash
 docker compose up --build
 ```
 
-### 5. Run Standalone MCP Server (`stdio` or HTTP/SSE)
+### Run the MCP server
+
 ```bash
+# stdio
 uv run python -m agent_runtime.mcp_server.cli --transport stdio
+# streamable HTTP (also accepts --transport sse)
 uv run python -m agent_runtime.mcp_server.cli --transport streamable-http --port 8001
 ```
 
-### 6. Run Verification, Benchmarks & Reports
+The API also mounts an authenticated MCP endpoint at `/mcp`.
+
+## API endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/health` | Provider, model and calibrated escalation threshold |
+| GET | `/metrics` | Prometheus exposition (structured-output counters and violation rate) |
+| POST | `/runs` | Run the supervisor workflow for a task; may pause for human approval |
+| GET | `/runs/{run_id}` | Fetch a persisted run (404 if unknown) |
+| POST | `/approvals/webhook` | Approve or reject a paused run (optional `X-Webhook-Secret` header) |
+| GET | `/approvals/pending` | Pending approvals in priority order, plus buffered low-priority count |
+| POST | `/approvals/flush-batch` | Flush buffered low-priority requests as one digest |
+| GET | `/approvals/audit` | Approval audit entries |
+| - | `/mcp` | Mounted MCP streamable HTTP app (Bearer or `X-API-Key` auth) |
+
+## Project structure
+
+```text
+.
+├── src/agent_runtime/
+│   ├── api/            FastAPI app
+│   ├── orchestration/  supervisor, workers, loop guard, consensus, schemas
+│   ├── structured/     repair loop, schema registry, metrics, regression replay
+│   ├── memory/         short-term, vector store, episodic, tenant ACLs, compression
+│   ├── embeddings/     local and remote embedders
+│   ├── llm/            provider abstraction (fake, OpenAI-compatible, Ollama)
+│   ├── mcp_server/     MCP server, client, security, CLI
+│   ├── hitl/           calibration, queue, workflow, notifier, audit
+│   ├── telemetry/      OpenTelemetry tracing
+│   ├── config.py
+│   └── demo.py         end-to-end CLI demo
+├── tests/              pytest suite and fixtures
+├── scripts/            benchmark, calibration and regression scripts
+├── data/               labeled datasets used by the scripts
+├── reports/            generated reports
+├── docs/               ADRs, postmortems, evidence matrix, images
+├── Dockerfile
+└── docker-compose.yml
+```
+
+## Testing
+
 ```bash
 uv run ruff check src tests scripts
 uv run ruff format --check src tests scripts
 uv run mypy src
 uv run pytest -v
-uv run python scripts/benchmark_memory.py
-uv run python scripts/calibrate_escalation.py
-uv run python scripts/run_structured_regression.py
 ```
-To run the live Redis integration test against a running Redis instance:
+
+The live Redis integration test is marked `integration` and runs only with a reachable Redis. CI runs it against a `redis:7-alpine` service.
+
 ```bash
 REDIS_URL=redis://localhost:6379/0 uv run pytest -v -m integration
 ```
 
-## Demo Walkthrough (Stub Model Output)
+Regenerate the reports:
 
-Running `uv run python -m agent_runtime.demo --write-report reports/demo-run-stub.md` with the deterministic `FakeLLM` stub (`fake-llm-v1`) exercised all six subsystems (see [demo-run-stub.md](reports/demo-run-stub.md)):
+```bash
+uv run python scripts/benchmark_memory.py
+uv run python scripts/calibrate_escalation.py
+uv run python scripts/run_structured_regression.py
+```
 
-1. **Memory & Isolation (S09):** Retrieved `fact-0` via `TfidfSvdEmbedder`, recorded `1` episodic event for tenant `acme`, blocked cross-tenant read `beta -> acme` (`TenantAccessDeniedError`), and compressed working memory from `97` to `73` tokens (within `<= 75` token budget).
-2. **Official MCP SDK Session (S11):** Connected over `stdio`, read `runtime://server/version` (`2.0.0`), executed `search_knowledge` (`kb-redis-pool`) and deprecated `search_knowledge_v1` (emits deprecation notice), fetched `incident_triage_prompt`, and wrote `2` SHA-256-hashed JSONL audit entries.
-3. **Multi-Agent Orchestration & OTel (S07):** Executed `analyst -> reviewer -> analyst -> reviewer` bidirectional handoff (`approved=True`, `revisions=1`), reached consensus `scale_pool` (`quorum_met=True`) while isolating failing `voter-net`, and emitted `6` OTel spans sharing `correlation_id=demo-corr-01`.
-4. **Structured Output Repair & Migration (S13):** Recovered malformed JSON on attempt `2` (`repaired=True`), migrated `1.0 -> 2.0`, and recorded `structured_output_violation_rate = 0.5000` for `AgentAnalysis@2.0`.
-5. **HITL Calibration, Webhook Resume & Fatigue Prevention (S12):** Calibrated threshold `0.75`, paused low-confidence run (`0.62`), buffered `2` low-priority requests into a single flushed digest, and resumed the paused run via `POST /approvals/webhook` with audit logging.
+## Results
 
-## Measured Results (From Generated Reports)
+Numbers below are copied from the files in [reports/](reports/).
 
-- **Memory Retrieval Benchmark** ([memory-benchmark.md](reports/memory-benchmark.md), 40 facts, 20 queries x 15 rounds = 300 timed queries):
-  - `TfidfSvdEmbedder (dim=32)`: Recall@1 `90.00%`, Recall@3 `95.00%`, Recall@5 `100.00%`, MRR `0.9292`, Mean `6.841 ms`, p50 `6.765 ms`, p95 `9.099 ms`, p99 `11.410 ms`.
-  - `HashingEmbedder (dim=128)`: Recall@1 `50.00%`, Recall@3 `65.00%`, Recall@5 `80.00%`, MRR `0.5992`, Mean `5.337 ms`, p50 `5.466 ms`, p95 `6.649 ms`, p99 `7.405 ms`.
-- **HITL Confidence Calibration** ([escalation-calibration.md](reports/escalation-calibration.md), 100 labeled historical decisions):
-  - Calibrated threshold `0.75`: `TP=52`, `FP=11`, `FN=2`, `TN=35`, Precision `82.54%`, Recall `96.30%`, F1 `0.8889`, F2 `0.9319`, Escalation Rate `63.00%`, Total Cost `21.00`.
-- **Structured Output Regression Replay** ([structured-output-regression-stub.md](reports/structured-output-regression-stub.md)):
-  - `baseline-v2.1`: `4/4` passed (`2` migrated v1->v2, `0.00%` violation rate).
-  - `candidate-v2.2-upgrade`: `1/4` passed, `3` schema breaks caught (`ValidationError` x2, `JSONDecodeError` x1, `75.00%` violation rate).
+**Memory retrieval** ([memory-benchmark.md](reports/memory-benchmark.md)): 40 facts, 20 queries x 15 rounds = 300 timed queries per embedder. These are real local embedders, not the stub.
 
-## What's Real vs Stubbed
+| Embedder | Recall@1 | Recall@3 | Recall@5 | MRR | Mean (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| `TfidfSvdEmbedder` (dim=32) | 90.00% | 95.00% | 100.00% | 0.9292 | 6.841 | 9.099 |
+| `HashingEmbedder` (dim=128) | 50.00% | 65.00% | 80.00% | 0.5992 | 5.337 | 6.649 |
 
-| Component | Status | Notes |
-|---|---|---|
-| FastAPI service, Pydantic schemas, `/metrics`, `/approvals/webhook` | **Real** | Runs live ASGI HTTP endpoints and Prometheus exposition via `prometheus-client` |
-| Official MCP server & client (`mcp` 2.3.0 SDK) | **Real** | Real `MCPServer`, `ClientSession`, `stdio` subprocess JSON-RPC, streamable HTTP/SSE, Bearer auth, rate limiter, JSONL audit |
-| Local embedders (`TfidfSvdEmbedder`, `HashingEmbedder`) | **Real** | Real `scikit-learn` + `numpy` cosine vector retrieval and benchmark |
-| Calibration, priority queue, low-priority batching, OTel tracing | **Real** | Real threshold sweep on labeled JSON, `heapq` priority queue, InMemory OTel spans with W3C `traceparent` |
-| Redis short-term memory & pause/resume persistence | **Real client (`fakeredis` locally, `redis:7-alpine` in CI/Compose)** | Uses `redis.asyncio`; local Docker daemon was unavailable during verification so local tests ran against `fakeredis`, while CI runs `tests/test_redis_integration.py` against `redis:7-alpine` |
-| LLM provider (`FakeLLM` vs `OpenAICompatibleProvider` / `OllamaProvider`) | **HTTP adapters real; `FakeLLM` stub used for offline tests & demo** | Local Ollama failed to start and no `OPENAI_API_KEY` was configured; HTTP adapters are tested via `httpx.MockTransport` |
-| Slack incoming webhook notifier | **Real HTTP client (`httpx`), mocked/optional in offline tests** | Posts real webhook JSON when `SLACK_WEBHOOK_URL` is set; graceful no-op otherwise |
+**HITL calibration** ([escalation-calibration.md](reports/escalation-calibration.md)): 100 labeled historical decisions, calibrated threshold `0.75`. TP 52, FP 11, FN 2, TN 35; precision 82.54%, recall 96.30%, F1 0.8889, F2 0.9319, escalation rate 63.00%, total cost 21.00. This is a threshold sweep over labeled JSON data; no model is involved.
 
-## Documentation & Evidence
+**Structured-output regression replay** ([structured-output-regression-stub.md](reports/structured-output-regression-stub.md)): generated with the deterministic `FakeLLM` stub and recorded model outputs, so it shows how the pipeline detects breaks, not real model quality.
 
-- [Skills Evidence Matrix](docs/skills-evidence.md)
-- [Architecture Decision Records](docs/adr/0001-llm-and-embedding-abstraction.md) (`0001`–`0005`)
-- [Handoff Failure Postmortem](docs/postmortems/handoff-failure-postmortem.md)
-- [Structured Output Postmortem Template](docs/templates/structured-output-postmortem-template.md)
-- [MCP Versioning & Deprecation Policy](docs/mcp-versioning.md)
-- [License](LICENSE) (MIT — Ahmed Maher)
+| Snapshot | Passed | Failed | Violation rate |
+|---|---:|---:|---:|
+| `baseline-v2.1` | 4/4 | 0 | 0.00% |
+| `candidate-v2.2-upgrade` | 1/4 | 3 | 75.00% |
+
+**End-to-end demo** ([demo-run-stub.md](reports/demo-run-stub.md)): generated with `FakeLLM` (`fake-llm-v1`). Highlights: cross-tenant read `beta -> acme` blocked, working memory compressed from 97 to 73 tokens, handoff path `analyst -> reviewer -> analyst -> reviewer`, 6 OpenTelemetry spans sharing one correlation ID, a malformed output repaired on attempt 2 and migrated from schema 1.0, and a paused low-confidence run resumed through `/approvals/webhook`.
+
+## What's real vs stubbed
+
+| Component | Status |
+|---|---|
+| FastAPI service, Pydantic schemas, `/metrics`, approval webhook | Real. Live ASGI endpoints and `prometheus-client` exposition |
+| MCP server and client (`mcp` SDK) | Real. `stdio` subprocess JSON-RPC, streamable HTTP/SSE, Bearer auth, rate limiter, JSONL audit |
+| Local embedders, calibration, priority queue, batching, tracing | Real. `scikit-learn` and `numpy` retrieval, threshold sweep on labeled data, `heapq` queue, in-memory OpenTelemetry spans |
+| Redis short-term memory and pause/resume | Real `redis.asyncio` client. Local tests use `fakeredis`; CI runs the integration test against `redis:7-alpine`. The API also falls back to `fakeredis` when `REDIS_URL` is unset |
+| LLM provider | HTTP adapters (`OpenAICompatibleProvider`, `OllamaProvider`) are tested with `httpx.MockTransport`. The demo, tests and reports use the `FakeLLM` stub, so no real model quality is measured |
+| Slack notifier | Real `httpx` client that posts when `SLACK_WEBHOOK_URL` is set and is a no-op otherwise; mocked in offline tests |
+
+## Documentation
+
+- [Skills evidence matrix](docs/skills-evidence.md): maps each capability to code, tests, commands and reports
+- Architecture decision records:
+  - [0001 LLM and embedding abstraction](docs/adr/0001-llm-and-embedding-abstraction.md)
+  - [0002 Multi-agent routing and loop guard](docs/adr/0002-multi-agent-routing-and-loop-guard.md)
+  - [0003 Memory partitioning and compression](docs/adr/0003-memory-partitioning-and-compression.md)
+  - [0004 MCP transport, auth and versioning](docs/adr/0004-mcp-transport-auth-and-versioning.md)
+  - [0005 HITL calibration and fatigue prevention](docs/adr/0005-hitl-calibration-and-fatigue-prevention.md)
+- [Handoff failure postmortem](docs/postmortems/handoff-failure-postmortem.md)
+- [Structured-output postmortem template](docs/templates/structured-output-postmortem-template.md)
+- [MCP versioning and deprecation policy](docs/mcp-versioning.md)
+
+## License
+
+[MIT](LICENSE)
