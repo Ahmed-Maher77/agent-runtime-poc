@@ -1,0 +1,50 @@
+[
+  {
+    "case_id": "base-01-v2-valid",
+    "model_tag": "baseline-v2.1",
+    "expected_valid": true,
+    "raw_output": "{\"schema_version\": \"2.0\", \"summary\": \"Redis connection pool saturated on checkout-api\", \"severity\": \"high\", \"confidence\": 0.91, \"actions\": [{\"description\": \"Increase pool max_connections to 64\", \"priority\": \"high\"}], \"evidence_ids\": [\"ev-101\"]}"
+  },
+  {
+    "case_id": "base-02-v1-compat",
+    "model_tag": "baseline-v2.1",
+    "expected_valid": true,
+    "raw_output": "{\"schema_version\": \"1.0\", \"summary\": \"Elevated p95 latency on search gateway\", \"risk_level\": \"medium\", \"confidence\": 0.84, \"recommendations\": [\"Enable read replica routing\"]}"
+  },
+  {
+    "case_id": "base-03-v1-implicit",
+    "model_tag": "baseline-v2.1",
+    "expected_valid": true,
+    "raw_output": "{\"summary\": \"Disk utilization exceeded 85 percent on worker-03\", \"risk_level\": \"low\", \"confidence\": 0.78, \"recommendations\": [\"Rotate archived container logs\"]}"
+  },
+  {
+    "case_id": "base-04-v2-fenced",
+    "model_tag": "baseline-v2.1",
+    "expected_valid": true,
+    "raw_output": "```json\n{\"schema_version\": \"2.0\", \"summary\": \"TLS certificate expires in 48 hours\", \"severity\": \"critical\", \"confidence\": 0.97, \"actions\": [{\"description\": \"Trigger cert-manager renewal\", \"priority\": \"high\"}], \"evidence_ids\": [\"ev-209\"]}\n```"
+  },
+  {
+    "case_id": "cand-01-valid",
+    "model_tag": "candidate-v2.2-upgrade",
+    "expected_valid": true,
+    "raw_output": "{\"schema_version\": \"2.0\", \"summary\": \"Kafka consumer lag stabilized after rebalance\", \"severity\": \"low\", \"confidence\": 0.88, \"actions\": [{\"description\": \"Monitor partition skew for 30m\", \"priority\": \"low\"}], \"evidence_ids\": []}"
+  },
+  {
+    "case_id": "cand-02-renamed-field",
+    "model_tag": "candidate-v2.2-upgrade",
+    "expected_valid": false,
+    "raw_output": "{\"schema_version\": \"2.0\", \"summary\": \"Database deadlock spike on orders table\", \"severity_level\": \"high\", \"confidence\": 0.79, \"actions\": [{\"description\": \"Inspect lock wait graph\", \"priority\": \"high\"}]}"
+  },
+  {
+    "case_id": "cand-03-invalid-enum",
+    "model_tag": "candidate-v2.2-upgrade",
+    "expected_valid": false,
+    "raw_output": "{\"schema_version\": \"2.0\", \"summary\": \"API gateway returning 502 errors\", \"severity\": \"urgent\", \"confidence\": 0.85, \"actions\": [{\"description\": \"Check upstream health\", \"priority\": \"high\"}]}"
+  },
+  {
+    "case_id": "cand-04-prose-leak",
+    "model_tag": "candidate-v2.2-upgrade",
+    "expected_valid": false,
+    "raw_output": "Here is my analysis: the database appears overloaded and needs scaling immediately."
+  }
+]
